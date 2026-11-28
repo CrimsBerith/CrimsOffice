@@ -612,13 +612,32 @@ class AntigravityCLILLM:
                 if line.startswith("{"):
                     try:
                         obj = json.loads(line)
-                        if isinstance(obj.get("response"), str) and obj["response"].strip():
-                            return obj["response"].strip()
-                        res = obj.get("result")
-                        if isinstance(res, dict) and isinstance(res.get("response"), str):
-                            return res["response"].strip()
                     except json.JSONDecodeError:
-                        pass
+                        continue
+                    usage_obj = obj.get("usage")
+                    if not isinstance(usage_obj, dict) and isinstance(obj.get("result"), dict):
+                        usage_obj = obj["result"].get("usage")
+                    if isinstance(usage_obj, dict):
+                        in_tok = int(usage_obj.get("input_tokens") or usage_obj.get("prompt_tokens") or 0)
+                        out_tok = int(usage_obj.get("output_tokens") or usage_obj.get("completion_tokens") or 0)
+                        cache_tok = int(usage_obj.get("cache_read_tokens") or usage_obj.get("cached_tokens") or 0)
+                        reason_tok = int(usage_obj.get("thinking_tokens") or usage_obj.get("reasoning_tokens") or 0)
+                        self.usage["input_tokens"] += in_tok
+                        self.usage["output_tokens"] += out_tok
+                        self.usage["cached_tokens"] += cache_tok
+                        self.usage["reasoning_tokens"] += reason_tok
+                        self.usage["total_tokens"] += in_tok + out_tok
+                    status = str(obj.get("status") or (obj.get("result", {}).get("status") if isinstance(obj.get("result"), dict) else "") or "").upper()
+                    if status and status != "SUCCESS":
+                        err_msg = obj.get("error") or obj.get("message") or f"agy CLI durum: {status}"
+                        raise RuntimeError(str(err_msg)[:400])
+                    if isinstance(obj.get("response"), str) and obj["response"].strip():
+                        return obj["response"].strip()
+                    res = obj.get("result")
+                    if isinstance(res, dict) and isinstance(res.get("response"), str) and res["response"].strip():
+                        return res["response"].strip()
+                    if status == "SUCCESS":
+                        raise RuntimeError("Antigravity CLI boş yanıt döndürdü.")
             if proc.returncode == 0:
                 return stdout
         err = (proc.stderr or "").strip() or f"agy çıkış kodu {proc.returncode}"

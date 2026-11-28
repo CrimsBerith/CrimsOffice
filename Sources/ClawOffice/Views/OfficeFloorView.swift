@@ -84,7 +84,7 @@ struct OfficeFloorView: View {
                                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                                 .fill(Color(red: 0.07, green: 0.10, blue: 0.16).opacity(colorScheme == .dark ? 0.78 : 0.45))
                                         )
-                                        .liquidGlassCard(cornerRadius: 16, tint: .blue, interactive: true)
+                                        .liquidGlassCard(cornerRadius: 16, tint: .blue, interactive: false)
                                         .shadow(color: Color.black.opacity(0.35), radius: 14, y: 5)
                                 }
                                 Spacer()
@@ -228,7 +228,7 @@ struct OfficeFloorView: View {
                                     .lineLimit(1)
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .blue, interactive: true)
+                            .liquidGlassCapsule(tint: .blue, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("Aktif proje klasörü: \(engine.workspacePath) (Değiştir / Build & Test)")
@@ -266,7 +266,7 @@ struct OfficeFloorView: View {
                                         .font(.system(size: 10, weight: .semibold))
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 4.5)
-                                .liquidGlassCapsule(tint: .orange, interactive: true)
+                                .liquidGlassCapsule(tint: .orange, interactive: false)
                             }
                             .buttonStyle(.plain)
                             .help("Ajanların yaptığı kod düzenlemelerini, diff ve geri alma (rollback) seçeneklerini incele")
@@ -297,7 +297,7 @@ struct OfficeFloorView: View {
                                     }
                                 }
                                 .padding(.horizontal, 8).padding(.vertical, 4.5)
-                                .liquidGlassCapsule(tint: tintCol, interactive: true)
+                                .liquidGlassCapsule(tint: tintCol, interactive: false)
                             }
                             .buttonStyle(.plain)
                             .help("Sağlık kontrolü: \(health?.statusMessage ?? "Tıkla ve test et")")
@@ -314,7 +314,7 @@ struct OfficeFloorView: View {
                                     .font(.system(size: 10, weight: .semibold))
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .mint, interactive: true)
+                            .liquidGlassCapsule(tint: .mint, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("Tüm ajanları sağlıklı ve birbirinden farklı modeller/sağlayıcılar üzerine dengeler")
@@ -337,7 +337,7 @@ struct OfficeFloorView: View {
                                     .font(.system(size: 10, weight: .semibold))
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: engine.openClawGatewaySnap.gatewayOnline ? .teal : .indigo, interactive: true)
+                            .liquidGlassCapsule(tint: engine.openClawGatewaySnap.gatewayOnline ? .teal : .indigo, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("OpenClaw Gateway, Kanallar, Cron ve Maliyet/Güvenlik Panosu")
@@ -355,7 +355,7 @@ struct OfficeFloorView: View {
                                     .font(.system(size: 10, weight: .semibold))
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: showDialogueFeed ? .teal : nil, interactive: true)
+                            .liquidGlassCapsule(tint: showDialogueFeed ? .teal : nil, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("Ajanların birbirleriyle konuşma akışını göster/gizle")
@@ -374,7 +374,7 @@ struct OfficeFloorView: View {
                                     .font(.system(size: 10, weight: .semibold))
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: engine.useIllustratedFloorBackdrop ? .cyan : nil, interactive: true)
+                            .liquidGlassCapsule(tint: engine.useIllustratedFloorBackdrop ? .cyan : nil, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("İzometrik Sahil Stüdyosu zeminini aç/kapat")
@@ -390,7 +390,7 @@ struct OfficeFloorView: View {
                                     .font(.system(size: 10, weight: .semibold))
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .blue, interactive: true)
+                            .liquidGlassCapsule(tint: .blue, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("Stüdyoda canlı yürüyüş başlat (Zeminde herhangi bir noktaya da tıklayabilirsiniz)")
@@ -406,7 +406,7 @@ struct OfficeFloorView: View {
                                     .font(.system(size: 10, weight: .semibold))
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: nil, interactive: true)
+                            .liquidGlassCapsule(tint: nil, interactive: false)
                         }
                         .buttonStyle(.plain)
                         .help("Tüm ekibi kendi çalışma masasına geri yürüt")
@@ -743,7 +743,7 @@ struct OfficeFloorView: View {
         }
         .padding(.horizontal, 10)
         .frame(width: w, height: 54)
-        .liquidGlassCard(cornerRadius: 16, tint: .orange, interactive: true)
+        .liquidGlassCard(cornerRadius: 16, tint: .orange, interactive: false)
         .position(x: size.width * 0.20, y: max(40, size.height - 40))
         .onTapGesture {
             walkSelectedAgent(toNormalized: Point2D(x: 0.24, y: 0.78), in: size, zoneOverride: .coffeeLounge, bubbleOverride: "☕️ Kahve molasına yürüyor")
@@ -767,7 +767,7 @@ struct OfficeFloorView: View {
         }
         .padding(.horizontal, 10)
         .frame(width: w, height: 54)
-        .liquidGlassCard(cornerRadius: 16, tint: .cyan, interactive: true)
+        .liquidGlassCard(cornerRadius: 16, tint: .cyan, interactive: false)
         .position(x: size.width * 0.80, y: max(40, size.height - 40))
         .onTapGesture {
             walkSelectedAgent(toNormalized: Point2D(x: 0.76, y: 0.78), in: size, zoneOverride: .serverRack, bubbleOverride: "🖥️ Mac Hub kontrolüne gidiyor")
@@ -1002,7 +1002,7 @@ struct OfficeFloorView: View {
     }
 
     private func agentsLayer(size: CGSize) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: engine.activeWalkMotions.isEmpty)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: engine.activeWalkMotions.isEmpty)) { timeline in
             let now = timeline.date
             ZStack(alignment: .topLeading) {
                 ForEach(engine.agents) { agent in
@@ -1087,7 +1087,7 @@ struct OfficeFloorView: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color(red: 0.08, green: 0.11, blue: 0.17).opacity(colorScheme == .dark ? 0.74 : 0.14))
                         )
-                        .liquidGlassCard(cornerRadius: 8, tint: isSelected ? Color(hex: agent.accentHex) : nil, interactive: true)
+                        .liquidGlassCard(cornerRadius: 8, tint: isSelected ? Color(hex: agent.accentHex) : nil, interactive: false)
                     }
                     .position(x: pt.x, y: pt.y - 6)
                     .accessibilityElement(children: .combine)
@@ -1177,6 +1177,7 @@ struct OfficeFloorView: View {
                                 u.providerId = route.provider.id
                                 u.modelId = route.modelId
                                 u.fallbackModelIds = route.fallbackModelIds
+                                u.agyConversationId = nil
                                 engine.updateAgent(u)
                             }
                             Button("⚖️ Ekip Modellerini Çeşitlendir") {
@@ -1194,7 +1195,7 @@ struct OfficeFloorView: View {
                             }
                             .fixedSize()
                             .padding(.horizontal, 9).padding(.vertical, 5)
-                            .liquidGlassCapsule(tint: Color(hex: a.accentHex), interactive: true)
+                            .liquidGlassCapsule(tint: Color(hex: a.accentHex), interactive: false)
                         }
                         .menuStyle(.button)
                         .buttonStyle(.plain)
@@ -1212,6 +1213,7 @@ struct OfficeFloorView: View {
                                             var u = a
                                             u.providerId = s.provider.id
                                             u.modelId = s.modelId
+                                            u.agyConversationId = nil
                                             engine.updateAgent(u)
                                         } label: {
                                             HStack {
@@ -1231,6 +1233,7 @@ struct OfficeFloorView: View {
                                             var u = a
                                             u.providerId = p.id
                                             u.modelId = m
+                                            u.agyConversationId = nil
                                             engine.updateAgent(u)
                                         } label: {
                                             HStack {
@@ -1255,7 +1258,7 @@ struct OfficeFloorView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 7).padding(.vertical, 6)
-                            .liquidGlassCapsule(tint: Color(hex: a.accentHex).opacity(0.85), interactive: true)
+                            .liquidGlassCapsule(tint: Color(hex: a.accentHex).opacity(0.85), interactive: false)
                         }
                         .menuStyle(.button)
                         .buttonStyle(.plain)
@@ -1353,7 +1356,6 @@ struct OfficeFloorView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlassCard(cornerRadius: 14, tint: .blue, interactive: true)
     }
 
     private func taskIconName(for status: OfficeTaskStatus) -> String {
@@ -1444,7 +1446,7 @@ struct OfficeFloorView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlassCard(cornerRadius: 14, tint: .teal, interactive: true)
+        .liquidGlassCard(cornerRadius: 14, tint: .teal, interactive: false)
     }
 
     private func dialogueKindColor(_ kind: DialogueKind) -> Color {

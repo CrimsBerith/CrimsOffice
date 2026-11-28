@@ -1050,9 +1050,14 @@ enum PowerShellTools {
             }
         }
 
-        // 5. Stray/orphan DSML fragments like `</｜DSML｜ parameter>`, `</｜DSML｜ calls>`, `<｜DSML｜...>`
+        // 5. Stray/orphan DSML or closing tool tags outside protected code spans
         cleaned = cleaned.replacingOccurrences(
             of: #"</?｜DSML｜[^>]*>"#,
+            with: "",
+            options: .regularExpression
+        )
+        cleaned = cleaned.replacingOccurrences(
+            of: #"</(?:tool|tool_call|invoke)>|<\|/tool\|>"#,
             with: "",
             options: .regularExpression
         )
@@ -1074,6 +1079,27 @@ enum PowerShellTools {
             cleaned = cleaned.replacingOccurrences(of: pair.token, with: pair.original)
         }
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Detects unclosed opening tool tags or stray closing tool tags outside markdown code spans.
+    static func hasMalformedOrIncompleteToolTag(in text: String) -> Bool {
+        let protected = codeProtectedRanges(in: text)
+        var working = ""
+        var cursor = text.startIndex
+        for r in protected {
+            working += String(text[cursor..<r.lowerBound])
+            cursor = r.upperBound
+        }
+        working += String(text[cursor..<text.endIndex])
+        let patterns = [
+            #"</(?:tool|tool_call|invoke)>|<\|/tool\|>"#,
+            #"<tool(?:\s|>|$)"#,
+            #"<\|tool\|"#,
+            #"<tool_call(?:\s|>|$)"#,
+            #"<｜DSML｜"#,
+            #"<invoke\s"#
+        ]
+        return patterns.contains { working.range(of: $0, options: .regularExpression) != nil }
     }
 
     static func shellSingleQuoted(_ value: String) -> String {

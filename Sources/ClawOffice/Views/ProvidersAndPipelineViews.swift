@@ -270,7 +270,7 @@ struct ProviderCard: View {
                                 Text(m.components(separatedBy: "/").last ?? m)
                                     .font(.system(size: 10, weight: isDef ? .bold : .regular, design: .monospaced))
                                     .padding(.horizontal, 8).padding(.vertical, 3.5)
-                                    .liquidGlassCapsule(tint: isDef ? .accentColor : nil, interactive: true)
+                                    .liquidGlassCapsule(tint: isDef ? .accentColor : nil, interactive: false)
                             }
                             .buttonStyle(.plain)
                         }
@@ -608,7 +608,7 @@ struct MultiAgentTaskView: View {
                                         .foregroundStyle(on ? Color(hex: a.accentHex) : .secondary)
                                 }
                                 .padding(10)
-                                .liquidGlassCard(cornerRadius: 14, tint: on ? Color(hex: a.accentHex) : nil, interactive: true)
+                                .liquidGlassCard(cornerRadius: 14, tint: on ? Color(hex: a.accentHex) : nil, interactive: false)
                             }
                             .buttonStyle(.plain)
                         }
@@ -900,7 +900,7 @@ struct ActivityLogView: View {
                                 Button { levelFilter = nil } label: {
                                     Text("Tümü").font(.system(size: 10, weight: levelFilter == nil ? .bold : .regular))
                                         .padding(.horizontal, 9).padding(.vertical, 3.5)
-                                        .liquidGlassCapsule(tint: levelFilter == nil ? .accentColor : nil, interactive: true)
+                                        .liquidGlassCapsule(tint: levelFilter == nil ? .accentColor : nil, interactive: false)
                                 }.buttonStyle(.plain)
 
                                 ForEach([LogLevel.info, .success, .warning, .error, .tool, .evolve], id: \.self) { lvl in
@@ -909,7 +909,7 @@ struct ActivityLogView: View {
                                         Text(lvl.rawValue)
                                             .font(.system(size: 10, weight: on ? .bold : .regular))
                                             .padding(.horizontal, 9).padding(.vertical, 3.5)
-                                            .liquidGlassCapsule(tint: on ? levelColor(lvl) : nil, interactive: true)
+                                            .liquidGlassCapsule(tint: on ? levelColor(lvl) : nil, interactive: false)
                                     }.buttonStyle(.plain)
                                 }
                             }

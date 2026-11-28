@@ -139,7 +139,7 @@ struct MainContentView: View {
                                     Spacer()
                                 }
                                 .padding(.vertical, 7)
-                                .liquidGlassCard(cornerRadius: 10, tint: .cyan, interactive: true)
+                                .liquidGlassCard(cornerRadius: 10, tint: .cyan, interactive: false)
                             }
                             .buttonStyle(.plain)
 
@@ -156,7 +156,7 @@ struct MainContentView: View {
                                         Spacer()
                                     }
                                     .padding(.vertical, 7)
-                                    .liquidGlassCard(cornerRadius: 10, tint: nil, interactive: true)
+                                    .liquidGlassCard(cornerRadius: 10, tint: nil, interactive: false)
                                 }
                                 .buttonStyle(.plain)
                                 .help("Ofisi 1 kişilik başlangıç kadrosuna sıfırla (Atlas)")
@@ -381,7 +381,7 @@ struct AddAgentSheet: View {
                                         }
                                     }
                                     .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .liquidGlassCapsule(tint: Color(hex: t.accentHex), interactive: true)
+                                    .liquidGlassCapsule(tint: Color(hex: t.accentHex), interactive: false)
                                 }
                             }
                         }
@@ -444,7 +444,7 @@ struct AddAgentSheet: View {
                                             .font(.system(size: 10, weight: .semibold))
                                     }
                                     .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .liquidGlassCapsule(tint: useAutoModel ? .mint : .blue, interactive: true)
+                                    .liquidGlassCapsule(tint: useAutoModel ? .mint : .blue, interactive: false)
                                 }
                                 .buttonStyle(.plain)
                                 .help("Ekip dağılımı, sağlayıcı sağlığı ve role göre en uygun farklı modeli otomatik seç")
@@ -527,7 +527,7 @@ struct AddAgentSheet: View {
                                                             .font(.system(size: 10, weight: isSel ? .bold : .regular, design: .monospaced))
                                                     }
                                                     .padding(.horizontal, 8).padding(.vertical, 4)
-                                                    .liquidGlassCapsule(tint: isSel ? .mint : Color(hex: sug.provider.kind.accentHex).opacity(0.65), interactive: true)
+                                                    .liquidGlassCapsule(tint: isSel ? .mint : Color(hex: sug.provider.kind.accentHex).opacity(0.65), interactive: false)
                                                 }
                                                 .buttonStyle(.plain)
                                             }
@@ -553,7 +553,7 @@ struct AddAgentSheet: View {
                                                         .font(.system(size: 10, weight: isSelected ? .bold : .regular, design: .monospaced))
                                                 }
                                                 .padding(.horizontal, 8).padding(.vertical, 3.5)
-                                                .liquidGlassCapsule(tint: isSelected ? .accentColor : nil, interactive: true)
+                                                .liquidGlassCapsule(tint: isSelected ? .accentColor : nil, interactive: false)
                                             }
                                             .buttonStyle(.plain)
                                         }

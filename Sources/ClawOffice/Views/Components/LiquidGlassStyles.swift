@@ -339,7 +339,7 @@ extension View {
         modifier(LiquidGlassCardModifier(cornerRadius: cornerRadius, tint: tint, interactive: interactive))
     }
 
-    func liquidGlassCapsule(tint: Color? = nil, interactive: Bool = true) -> some View {
+    func liquidGlassCapsule(tint: Color? = nil, interactive: Bool = false) -> some View {
         modifier(LiquidGlassCapsuleModifier(tint: tint, interactive: interactive))
     }
 

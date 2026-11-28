@@ -490,8 +490,10 @@ final class LLMClient: Sendable {
             payload["system"] = systemPrompt
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
+        let firstTokenTimeout: TimeInterval = streamTimeouts?.firstToken ?? 35.0
+        let interChunkTimeout: TimeInterval = streamTimeouts?.interChunk ?? 30.0
         var req = try buildRequest(provider: provider, path: "/messages", method: "POST", body: body)
-        req.timeoutInterval = 40
+        req.timeoutInterval = max(55.0, firstTokenTimeout + 15.0)
 
         if !stream {
             let (data, resp) = try await session.data(for: req)
@@ -499,8 +501,6 @@ final class LLMClient: Sendable {
             return try parseAnthropicJSONResponse(data, fallbackModel: model, started: started, onDelta: onDelta)
         }
 
-        let firstTokenTimeout: TimeInterval = streamTimeouts?.firstToken ?? 35.0
-        let interChunkTimeout: TimeInterval = streamTimeouts?.interChunk ?? 30.0
         let tracker = StreamProgressTracker()
 
         return try await withThrowingTaskGroup(of: LLMFinalResponse.self) { group in
@@ -589,7 +589,12 @@ final class LLMClient: Sendable {
 
                 let (cleanContent, extractedThink) = splitInlineThinkTags(fullContent)
                 let mergedReasoning = [fullReasoning, extractedThink].filter { !$0.isEmpty }.joined(separator: "\n")
-                if cleanContent.isEmpty && mergedReasoning.isEmpty { throw LLMClientError.emptyResponse }
+                if cleanContent.isEmpty {
+                    if !mergedReasoning.isEmpty {
+                        throw LLMClientError.httpError(502, "Model yalnızca düşünce (reasoning) döndürdü, yanıt veya araç üretmedi; sıradaki modele geçiliyor.")
+                    }
+                    throw LLMClientError.emptyResponse
+                }
                 return LLMFinalResponse(
                     content: cleanContent,
                     reasoning: mergedReasoning,
@@ -700,8 +705,11 @@ final class LLMClient: Sendable {
             payloadDict["max_tokens"] = 16384
         }
         let body = try JSONSerialization.data(withJSONObject: payloadDict)
+        let firstTokenTimeout: TimeInterval = streamTimeouts?.firstToken
+            ?? ((provider.kind == .evren || provider.kind == .openRouter || provider.kind == .kilo) ? 35.0 : 25.0)
+        let interChunkTimeout: TimeInterval = streamTimeouts?.interChunk ?? 30.0
         var req = try buildRequest(provider: provider, path: "/chat/completions", method: "POST", body: body)
-        req.timeoutInterval = 32
+        req.timeoutInterval = max(55.0, firstTokenTimeout + 15.0)
 
         if !stream {
             let (data, resp) = try await session.data(for: req)
@@ -709,9 +717,6 @@ final class LLMClient: Sendable {
             return try parseJSONResponse(data, provider: provider, fallbackModel: model, started: started, onDelta: onDelta)
         }
 
-        let firstTokenTimeout: TimeInterval = streamTimeouts?.firstToken
-            ?? ((provider.kind == .evren || provider.kind == .openRouter || provider.kind == .kilo) ? 35.0 : 25.0)
-        let interChunkTimeout: TimeInterval = streamTimeouts?.interChunk ?? 30.0
         let tracker = StreamProgressTracker()
 
         return try await withThrowingTaskGroup(of: LLMFinalResponse.self) { group in
@@ -853,7 +858,12 @@ final class LLMClient: Sendable {
                 let (cleanContent, extractedThink) = splitInlineThinkTags(fullContent)
                 let mergedReasoning = [fullReasoning, extractedThink].filter { !$0.isEmpty }.joined(separator: "\n")
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
-                if cleanContent.isEmpty && mergedReasoning.isEmpty { throw LLMClientError.emptyResponse }
+                if cleanContent.isEmpty {
+                    if !mergedReasoning.isEmpty {
+                        throw LLMClientError.httpError(502, "Model yalnızca düşünce (reasoning) döndürdü, yanıt veya araç üretmedi; sıradaki modele geçiliyor.")
+                    }
+                    throw LLMClientError.emptyResponse
+                }
                 return LLMFinalResponse(
                     content: cleanContent,
                     reasoning: mergedReasoning,
@@ -937,7 +947,10 @@ final class LLMClient: Sendable {
         }
         let (cleanContent, thinkPart) = splitInlineThinkTags(rawContent)
         let mergedReasoning = [rawReasoning, thinkPart].filter { !$0.isEmpty }.joined(separator: "\n")
-        if cleanContent.isEmpty && mergedReasoning.isEmpty {
+        if cleanContent.isEmpty {
+            if !mergedReasoning.isEmpty {
+                throw LLMClientError.httpError(502, "Model yalnızca düşünce (reasoning) döndürdü, yanıt veya araç üretmedi; sıradaki modele geçiliyor.")
+            }
             throw LLMClientError.emptyResponse
         }
         let resolved = (obj["model"] as? String) ?? fallbackModel
@@ -1379,6 +1392,19 @@ final class LLMClient: Sendable {
             var recordedTools: [ToolCallRecord] = []
             var touchedFiles: [String] = []
             var sawToolSinceLastProse = false
+            var usageTotals = (input: 0, output: 0, cached: 0, reasoning: 0)
+
+            func accumulateCLIUsage(_ usageObj: [String: Any]?) {
+                guard let usageObj else { return }
+                let inTok = (usageObj["input_tokens"] as? Int) ?? (usageObj["prompt_tokens"] as? Int) ?? 0
+                let outTok = (usageObj["output_tokens"] as? Int) ?? (usageObj["completion_tokens"] as? Int) ?? 0
+                let cacheTok = (usageObj["cache_read_tokens"] as? Int) ?? (usageObj["cached_tokens"] as? Int) ?? 0
+                let reasonTok = (usageObj["thinking_tokens"] as? Int) ?? (usageObj["reasoning_tokens"] as? Int) ?? 0
+                usageTotals.input = max(usageTotals.input, inTok)
+                usageTotals.output = max(usageTotals.output, outTok)
+                usageTotals.cached = max(usageTotals.cached, cacheTok)
+                usageTotals.reasoning = max(usageTotals.reasoning, reasonTok)
+            }
 
             for try await rawLine in outPipe.fileHandleForReading.bytes.lines {
                 try Task.checkCancellation()
@@ -1408,6 +1434,7 @@ final class LLMClient: Sendable {
                     if let cid = su["conversation_id"] as? String, !cid.isEmpty {
                         capturedConversationId = cid
                     }
+                    accumulateCLIUsage(su["usage"] as? [String: Any])
 
                     if stepType == "agent_response" {
                         if let delta = su["text_delta"] as? String, !delta.isEmpty {
@@ -1458,7 +1485,7 @@ final class LLMClient: Sendable {
                             let record = ToolCallRecord(name: toolName, argument: argSummary, output: outText, succeeded: !isErr)
                             recordedTools.append(record)
 
-                            let editToolNames: Set<String> = ["edit_file", "replace_file_content", "multi_replace_file_content", "write_to_file", "write_file", "patch_file"]
+                            let editToolNames: Set<String> = ["edit_file", "replace_file_content", "multi_replace_file_content", "write_to_file", "write_file", "patch_file", "sed_file"]
                             var touched: String? = nil
                             if !isErr && editToolNames.contains(toolName) {
                                 touched = (params["AbsolutePath"] as? String)
@@ -1468,6 +1495,7 @@ final class LLMClient: Sendable {
                                     ?? (params["target_file"] as? String)
                                     ?? (params["file_path"] as? String)
                                     ?? (params["FilePath"] as? String)
+                                    ?? (params["file"] as? String)
                                 if let t = touched, !t.isEmpty, !touchedFiles.contains(t) {
                                     touchedFiles.append(t)
                                 }
@@ -1490,6 +1518,7 @@ final class LLMClient: Sendable {
                         if let cid = (resObj["conversation_id"] as? String) ?? (resObj["session_id"] as? String), !cid.isEmpty {
                             capturedConversationId = cid
                         }
+                        accumulateCLIUsage(resObj["usage"] as? [String: Any])
                         let status = (resObj["status"] as? String)?.uppercased() ?? "SUCCESS"
                         if let respText = resObj["response"] as? String, !respText.isEmpty {
                             resultResponse = respText
@@ -1537,6 +1566,10 @@ final class LLMClient: Sendable {
                 reasoning: "",
                 resolvedModel: resolvedModel,
                 latencyMs: ms,
+                inputTokens: usageTotals.input,
+                outputTokens: usageTotals.output,
+                cachedTokens: usageTotals.cached,
+                reasoningTokens: usageTotals.reasoning,
                 toolCalls: recordedTools,
                 touchedFiles: touchedFiles,
                 agyConversationId: capturedConversationId

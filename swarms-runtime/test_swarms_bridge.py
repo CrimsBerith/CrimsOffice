@@ -519,6 +519,45 @@ class SwarmsBridgeTests(unittest.TestCase):
         finally:
             sb.RUNTIME_TRACKER.clear()
 
+    def test_antigravity_cli_llm_parses_usage_and_rejects_error_or_empty_json(self) -> None:
+        cli = sb.AntigravityCLILLM(model_name="gemini-4-hydrogen-xhigh", bin_hint="/usr/bin/true")
+
+        class FakeProc:
+            def __init__(self, rc: int, out: str, err: str = "") -> None:
+                self.returncode = rc
+                self._out = out
+                self._err = err
+            def poll(self):
+                return self.returncode
+            def communicate(self):
+                return (self._out, self._err)
+
+        ok_json = '{"conversation_id":"c1","status":"SUCCESS","response":"Tamamlandı","usage":{"input_tokens":120,"output_tokens":35,"cache_read_tokens":10,"thinking_tokens":15}}'
+        with patch.object(sb, "resolve_agy_binary", return_value="/usr/bin/true"), patch.object(
+            sb.subprocess, "Popen", return_value=FakeProc(0, ok_json)
+        ):
+            out = cli.run("check")
+        self.assertEqual(out, "Tamamlandı")
+        self.assertEqual(cli.usage["input_tokens"], 120)
+        self.assertEqual(cli.usage["output_tokens"], 35)
+        self.assertEqual(cli.usage["cached_tokens"], 10)
+        self.assertEqual(cli.usage["reasoning_tokens"], 15)
+        self.assertEqual(cli.usage["total_tokens"], 155)
+
+        err_json = '{"status":"ERROR","error":"quota exceeded"}'
+        with patch.object(sb, "resolve_agy_binary", return_value="/usr/bin/true"), patch.object(
+            sb.subprocess, "Popen", return_value=FakeProc(0, err_json)
+        ):
+            with self.assertRaises(RuntimeError):
+                cli.run("check")
+
+        empty_json = '{"status":"SUCCESS","response":"   "}'
+        with patch.object(sb, "resolve_agy_binary", return_value="/usr/bin/true"), patch.object(
+            sb.subprocess, "Popen", return_value=FakeProc(0, empty_json)
+        ):
+            with self.assertRaises(RuntimeError):
+                cli.run("check")
+
 
 if __name__ == "__main__":
     unittest.main()

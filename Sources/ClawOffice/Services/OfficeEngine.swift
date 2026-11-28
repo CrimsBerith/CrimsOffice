@@ -454,6 +454,7 @@ final class OfficeEngine: ObservableObject {
     private var lastGraphifyIndexedAt: [String: Date] = [:]
     @Published private(set) var modelMetrics: [ModelRouteKey: ModelRuntimeMetrics] = [:]
     @Published private(set) var compactionEventCount: Int = 0
+    private var modelSuggestionCache: [String: (signature: Int, expiresAt: Date, items: [ModelCandidateSuggestion])] = [:]
     let persistConfig: Bool
 
     private struct UncheckedTimerBox: @unchecked Sendable {
@@ -519,22 +520,31 @@ final class OfficeEngine: ObservableObject {
         if !cfg.browserHomeURL.isEmpty {
             self.browser.currentURLString = cfg.browserHomeURL
         }
-        for i in self.agents.indices where self.agents[i].status.isBusy {
-            self.agents[i].status = .idle
+        for i in self.agents.indices {
+            if self.agents[i].status.isBusy || self.agents[i].status == .chatting {
+                self.agents[i].status = .idle
+                if self.agents[i].currentZone == .desk {
+                    self.agents[i].statusBubble = "Masasında · Hazır"
+                }
+            }
         }
         self.selectedAgentId = self.agents.first?.id
 
-        // Auto-link/migrate agents assigned to removed/disabled/unconfigured providers onto healthy active providers
+        // Auto-link/migrate agents assigned to removed/disabled/unconfigured providers or non-chat models onto healthy active providers
         let hasHealthyProvider = self.providers.contains { $0.isEnabled && $0.isConfigured }
         if hasHealthyProvider {
             var didReassign = false
             for idx in self.agents.indices {
                 let currentP = self.provider(for: self.agents[idx].providerId)
-                let needsMigration = currentP == nil || !currentP!.isEnabled || !currentP!.isConfigured
+                let existingModel = self.agents[idx].modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let modelNonChat = !existingModel.isEmpty
+                    && existingModel.lowercased() != "auto"
+                    && !ModelRouter.isChatCapableModel(existingModel)
+                let needsMigration = currentP == nil || !currentP!.isEnabled || !currentP!.isConfigured || modelNonChat
                 if needsMigration {
-                    let existingModel = self.agents[idx].modelId.trimmingCharacters(in: .whitespacesAndNewlines)
                     let modelSupportedOnActive = !existingModel.isEmpty
                         && existingModel.lowercased() != "auto"
+                        && ModelRouter.isChatCapableModel(existingModel)
                         && self.providers.contains { $0.isEnabled && $0.isConfigured && SwarmsRuntimeService.providerSupportsModel($0, modelId: existingModel) }
                     let decision = ModelRouter.selectModelForHire(
                         name: self.agents[idx].name,
@@ -918,7 +928,7 @@ final class OfficeEngine: ObservableObject {
 
     private func startAmbientLoop() {
         ambientTimer?.invalidate()
-        let timer = Timer(timeInterval: 2.8, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tickAmbientOffice() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -964,12 +974,15 @@ final class OfficeEngine: ObservableObject {
         return candidate
     }
 
-    /// Ajanın o anki gerçek 60 FPS ekrandaki konumunu döndürür (yürürken ara nokta, dururken currentPosition)
+    /// Ajanın o anki gerçek 30 FPS ekrandaki konumunu döndürür (struct kopyalamadan)
     func visualPosition(for agentId: UUID, at now: Date = Date()) -> Point2D {
         if let motion = activeWalkMotions[agentId] {
             return motion.sample(at: now).point
         }
-        return agents.first(where: { $0.id == agentId })?.currentPosition ?? Point2D(x: 0.5, y: 0.5)
+        if let idx = agents.firstIndex(where: { $0.id == agentId }) {
+            return agents[idx].currentPosition
+        }
+        return Point2D(x: 0.5, y: 0.5)
     }
 
     /// Yürüyüş kalkış/varış yumuşatma faktörü (0.0...1.0)
@@ -1038,13 +1051,23 @@ final class OfficeEngine: ObservableObject {
             try? await Task.sleep(for: .seconds(duration))
             guard let self, self.walkTokens[agentId] == token else { return }
             self.walkingAgentIds.remove(agentId)
-            self.activeWalkMotions[agentId] = nil
+            self.activeWalkMotions.removeValue(forKey: agentId)
             self.walkTokens[agentId] = nil
-            if let arrivedIdx = self.agents.firstIndex(where: { $0.id == agentId }),
-               self.agents[arrivedIdx].currentZone == .desk,
-               !self.agents[arrivedIdx].status.isBusy {
+            guard let arrivedIdx = self.agents.firstIndex(where: { $0.id == agentId }),
+                  !self.agents[arrivedIdx].status.isBusy else { return }
+            if self.agents[arrivedIdx].currentZone == .desk {
                 self.agents[arrivedIdx].status = .idle
                 self.agents[arrivedIdx].statusBubble = "Masasında · Hazır"
+            } else if self.agents[arrivedIdx].status == .chatting {
+                let quietToken = UUID()
+                self.walkTokens[agentId] = quietToken
+                try? await Task.sleep(for: .seconds(4.0))
+                guard self.walkTokens[agentId] == quietToken,
+                      !self.walkingAgentIds.contains(agentId),
+                      let settleIdx = self.agents.firstIndex(where: { $0.id == agentId }),
+                      self.agents[settleIdx].status == .chatting else { return }
+                self.walkTokens[agentId] = nil
+                self.agents[settleIdx].status = .idle
             }
         }
     }
@@ -1175,6 +1198,9 @@ final class OfficeEngine: ObservableObject {
     func updateProvider(_ p: APIProviderConfig) {
         if let idx = providers.firstIndex(where: { $0.id == p.id }) {
             providers[idx] = p
+            providerCooldowns.removeValue(forKey: p.id)
+            providerConsecutiveErrors[p.id] = 0
+            providerStatuses.removeValue(forKey: p.id)
             saveConfig()
         }
     }
@@ -1372,23 +1398,67 @@ final class OfficeEngine: ObservableObject {
         )
     }
 
+    private func suggestionTopologySignature(excludeAgentId: UUID?) -> Int {
+        var h = Hasher()
+        h.combine(excludeAgentId)
+        h.combine(providers.count)
+        for p in providers where p.isEnabled && p.isConfigured {
+            h.combine(p.id)
+            h.combine(p.defaultModel)
+            h.combine(p.models.count)
+            h.combine(providerStatuses[p.id]?.isOnline)
+        }
+        h.combine(agents.count)
+        for a in agents where a.id != excludeAgentId {
+            h.combine(a.id)
+            h.combine(a.providerId)
+            h.combine(a.modelId)
+            h.combine(a.status.isBusy)
+        }
+        h.combine(providerCooldowns.count)
+        h.combine(modelMetrics.count)
+        var totalInFlight = 0
+        var totalErrors = 0
+        for v in modelMetrics.values {
+            totalInFlight += v.inFlightCount
+            totalErrors += v.consecutiveErrors
+        }
+        h.combine(totalInFlight)
+        h.combine(totalErrors)
+        return h.finalize()
+    }
+
     func suggestedModelCandidates(
         name: String,
         title: String,
         prompt: String,
+        excludeAgentId: UUID? = nil,
         limit: Int = 6
     ) -> [ModelCandidateSuggestion] {
-        ModelRouter.suggestTopCandidates(
+        let now = Date()
+        let sig = suggestionTopologySignature(excludeAgentId: excludeAgentId)
+        let key = "\(name)|\(title)|\(prompt.prefix(96))|\(excludeAgentId?.uuidString ?? "all")|\(limit)"
+        if let cached = modelSuggestionCache[key], cached.signature == sig, now < cached.expiresAt {
+            return cached.items
+        }
+        let existing = excludeAgentId.map { exId in agents.filter { $0.id != exId } } ?? agents
+        let items = ModelRouter.suggestTopCandidates(
             name: name,
             title: title,
             systemPrompt: prompt,
             providers: providers,
-            existingAgents: agents,
+            existingAgents: existing,
             providerStatuses: providerStatuses,
             providerCooldowns: providerCooldowns,
             modelMetrics: modelMetrics,
-            limit: limit
+            limit: limit,
+            now: now
         )
+        if modelSuggestionCache.count > 48 {
+            modelSuggestionCache.removeAll(keepingCapacity: true)
+        }
+        modelSuggestionCache[key] = (signature: sig, expiresAt: now.addingTimeInterval(2.5), items: items)
+        return items
     }
 
     @discardableResult
@@ -1738,12 +1808,12 @@ final class OfficeEngine: ObservableObject {
                     .components(separatedBy: tokenDelimiters)
                     .filter { !$0.isEmpty }
             )
-            var indexLines: [String] = []
+            var indexCandidates: [(priority: Int, line: String)] = []
             var loadedBodies: [String] = []
             var remainingBudget = 6000
+            let coreSkillIds: Set<String> = ["rtk-proxy", "graphify", "caveman", "swift-audit", "ecosystem-scout", "swarms", "self-evolution"]
 
             for sk in activeSkills {
-                indexLines.append("- \(sk.name) (/\(sk.id)): \(sk.description)")
                 let explicitSlash = lowerPrompt.contains("/\(sk.id.lowercased())")
                 let triggerMatched = sk.triggers.contains { trig in
                     let clean = trig.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1753,6 +1823,9 @@ final class OfficeEngine: ObservableObject {
                     }
                     return promptTokens.contains(clean)
                 }
+                let shortDesc = sk.description.count > 85 ? String(sk.description.prefix(82)) + "…" : sk.description
+                let prio = (explicitSlash || triggerMatched) ? 0 : (coreSkillIds.contains(sk.id) ? 1 : 2)
+                indexCandidates.append((prio, "- \(sk.name) (/\(sk.id)): \(shortDesc)"))
                 if (explicitSlash || triggerMatched), remainingBudget > 220 {
                     let perSkillCap = min(2400, remainingBudget)
                     let clipped = sk.body.count > perSkillCap
@@ -1762,7 +1835,11 @@ final class OfficeEngine: ObservableObject {
                     remainingBudget -= clipped.count
                 }
             }
-            sections.append("[AKTİF YETENEKLER (PROGRESSIVE DISCLOSURE)]\n" + indexLines.joined(separator: "\n"))
+            let cappedIndex = indexCandidates
+                .sorted { $0.priority < $1.priority }
+                .prefix(24)
+                .map(\.line)
+            sections.append("[AKTİF YETENEKLER (PROGRESSIVE DISCLOSURE)]\n" + cappedIndex.joined(separator: "\n"))
             if !loadedBodies.isEmpty {
                 sections.append("[YÜKLENEN SKILL TALİMATLARI]\n" + loadedBodies.joined(separator: "\n\n"))
             }
@@ -2035,7 +2112,7 @@ final class OfficeEngine: ObservableObject {
         providerConsecutiveErrors[providerId] = 0
     }
 
-    private func recordModelFailure(provider: APIProviderConfig, modelId: String, error: Error) {
+    func recordModelFailure(provider: APIProviderConfig, modelId: String, error: Error) {
         let rawDesc = error.localizedDescription
         let isRateLimit = Self.isRateLimitErrorMessage(rawDesc)
         let isAuthOrOffline = Self.isFatalAuthOrNetworkMessage(rawDesc)
@@ -2056,6 +2133,13 @@ final class OfficeEngine: ObservableObject {
 
         if isAuthOrOffline {
             markProviderCooldown(provider.id, seconds: 300)
+            providerStatuses[provider.id] = ProviderHealthStatus(
+                providerId: provider.id,
+                isOnline: false,
+                latencyMs: 0,
+                lastChecked: Date(),
+                statusMessage: String(rawDesc.prefix(64))
+            )
         } else if provStreak >= 2 {
             // Back-to-back timeouts/stalls/5xx on the same gateway immediately yield to healthy providers
             markProviderCooldown(provider.id, seconds: 45)
@@ -2591,7 +2675,7 @@ final class OfficeEngine: ObservableObject {
             advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: res.resolvedModel, failed: true)
             return res.content
         }
-        let initialClean = PowerShellTools.stripToolTags(from: res.content)
+        let initialClean = PowerShellTools.stripToolTags(from: res.content, stripTrailingIncomplete: true)
         let hasInitialTools = enableLocalTools && !PowerShellTools.extractToolCalls(from: res.content).isEmpty
         if !initialClean.isEmpty {
             agents[startLoc.ai].messages[startLoc.mi].content = bannerPrefix + initialClean
@@ -2640,7 +2724,7 @@ final class OfficeEngine: ObservableObject {
         var didStepFail = false
         var didRequestHumanHandoff = false
         var didEditCodeInTurn = !res.touchedFiles.isEmpty
-        var didRunBuildOrTestInTurn = res.toolCalls.contains { Self.isBuildOrTestCommand("\($0.name) \($0.argument)") }
+        var didRunBuildOrTestInTurn = res.toolCalls.contains { Self.isBuildOrTestCommand("\($0.name) \($0.argument)") && $0.succeeded }
         var buildGateCycles = 0
         if handoffDepth == 0 {
             searchedTopicsByAgent[agentId] = []
@@ -2651,6 +2735,7 @@ final class OfficeEngine: ObservableObject {
             var lastMeaningfulProse = initialClean
             var iterationCount = 0
             var autoContinueCount = 0
+            var malformedToolRetryCount = 0
             var hiredInTurn = 0
             var delegatedInTurn = 0
             var lastToolSignature: String? = nil
@@ -2719,7 +2804,7 @@ final class OfficeEngine: ObservableObject {
                 }
                 currentContent = nextStep.content
                 currentHistory.append(ChatMessage(role: "assistant", content: nextStep.content))
-                let nextProse = PowerShellTools.stripToolTags(from: nextStep.content)
+                let nextProse = PowerShellTools.stripToolTags(from: nextStep.content, stripTrailingIncomplete: true)
                 if !nextProse.isEmpty {
                     lastMeaningfulProse = nextProse
                 }
@@ -2730,7 +2815,10 @@ final class OfficeEngine: ObservableObject {
                     } else if !lastMeaningfulProse.isEmpty {
                         displayBody = lastMeaningfulProse
                     } else {
-                        displayBody = "✅ \(iterationCount) araç adımı tamamlandı."
+                        let recentTools = Array(allRecordedToolCalls.suffix(3)).map(\.name).joined(separator: ", ")
+                        displayBody = recentTools.isEmpty
+                            ? "✅ \(iterationCount) araç adımı tamamlandı."
+                            : "⚡️ Araçlar çalıştırılıyor (\(recentTools))..."
                     }
                     agents[loc.ai].messages[loc.mi].content = bannerPrefix + displayBody
                     agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
@@ -2751,6 +2839,42 @@ final class OfficeEngine: ObservableObject {
                 }
                 let calls = PowerShellTools.extractToolCalls(from: currentContent)
                 if calls.isEmpty {
+                    if PowerShellTools.hasMalformedOrIncompleteToolTag(in: currentContent),
+                       malformedToolRetryCount < 2,
+                       iterationCount + 1 < maxIterations {
+                        malformedToolRetryCount += 1
+                        iterationCount += 1
+                        log(.warning, source: agentName, "🧩 Eksik/bozuk <tool> etiketi yakalandı (\(malformedToolRetryCount)/2); ajan düzeltmeye yönlendiriliyor.")
+                        let repairTagDirective = """
+                        [ARAC ETİKETİ FORMAT HATASI (\(malformedToolRetryCount)/2)]:
+                        Önceki yanıtında kapanmamış veya bozuk `<tool>` etiketi var, bu nedenle araç çalıştırılamadı.
+                        Lütfen tam olarak `<tool name="arac_adi">parametre</tool>` biçiminde eksiksiz bir araç çağrısı gönder; tüm işi bitirdiysen hiçbir yarım `<tool>` etiketi bırakmadan doğrudan nihai mühendislik özetini yaz.
+                        """
+                        currentHistory.append(ChatMessage(role: "user", content: repairTagDirective))
+                        let snap = agents.first(where: { $0.id == agentId }) ?? initialSnapshot
+                        let repairOutcome = await runTurnStepWithFailover(
+                            agentId: agentId,
+                            replyId: replyId,
+                            zone: zone,
+                            agentSnapshot: snap,
+                            primaryProvider: successfulProv,
+                            primaryModel: activeModelName,
+                            userPrompt: prompt,
+                            messages: currentHistory,
+                            maxAttempts: 6,
+                            agyConversationId: successfulProv.kind == .antigravityCLI ? turnAgyConversationId : nil,
+                            bannerPrefix: bannerPrefix,
+                            reasoningStepLabel: "🧩 Araç biçimi onarılıyor...",
+                            preserveExistingProseWhenEmpty: true
+                        )
+                        if Task.isCancelled {
+                            resetCancelled()
+                            return nil
+                        }
+                        if !applyStepOutcome(repairOutcome, stepLabel: "Araç Biçim Onarımı \(malformedToolRetryCount)") { break }
+                        continue
+                    }
+
                     // Automatic Build & Test Verification Gate when agent edited code but hasn't verified build yet
                     if handoffDepth == 0,
                        autoVerifyBuild,

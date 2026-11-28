@@ -149,6 +149,10 @@ enum RoleSpecialty: String, Sendable {
         }
     }
 
+    var lowerPreferredPatterns: [String] {
+        preferredModelPatterns.map { $0.lowercased() }
+    }
+
     var recommendedTemplateKeyword: String {
         switch self {
         case .architectureLead: return "glm"
@@ -182,7 +186,8 @@ struct ModelCandidateSuggestion: Identifiable, Sendable {
 enum ModelRouter: Sendable {
     private static let nonChatMarkers = [
         "ocr", "embedding", "reranker", "asr", "guard", "voxcpm", "clef", "laya",
-        "lyria", "whisper", "tts", "dall-e", "imagen", "moderation", "audio-preview"
+        "lyria", "whisper", "tts", "dall-e", "imagen", "moderation", "audio-preview",
+        ":batch", "-batch"
     ]
 
     static func isChatCapableModel(_ modelId: String) -> Bool {
@@ -227,6 +232,8 @@ enum ModelRouter: Sendable {
         let scoringPool = eval.scoringPool
         let agentsPerModel = eval.agentsPerModel
 
+        let lowerPatterns = specialty.lowerPreferredPatterns
+
         func isProviderCooled(_ id: UUID) -> Bool {
             guard let until = providerCooldowns[id] else { return false }
             return now < until
@@ -237,11 +244,13 @@ enum ModelRouter: Sendable {
                 provider: p,
                 model: m,
                 specialty: specialty,
+                lowerPatterns: lowerPatterns,
                 lowerReq: lowerReq,
                 isAutoRequest: isAutoRequest,
                 agentsPerModel: agentsPerModel,
                 busyAgentsPerModel: eval.busyAgentsPerModel,
                 agentsPerProvider: eval.agentsPerProvider,
+                inFlightByProvider: eval.inFlightByProvider,
                 providerStatuses: providerStatuses,
                 providerCooldowns: providerCooldowns,
                 modelMetrics: modelMetrics,
@@ -261,9 +270,7 @@ enum ModelRouter: Sendable {
                 && (metrics?.isInCooldown(now: now) != true)
                 && (metrics?.consecutiveErrors ?? 0) == 0
             let inFlight = metrics?.inFlightCount ?? 0
-            let provInFlight = modelMetrics
-                .filter { $0.key.providerId == exactMatch.provider.id }
-                .reduce(0) { $0 + $1.value.inFlightCount }
+            let provInFlight = eval.inFlightByProvider[exactMatch.provider.id, default: 0]
             let evrenSaturated = exactMatch.provider.kind == .evren && provInFlight >= 3
             let assigned = agentsPerModel[exactMatch.model.lowercased(), default: 0]
             let hasIdleHealthyAlternative = scoringPool.contains { alt in
@@ -357,7 +364,8 @@ enum ModelRouter: Sendable {
         scoringPool: [(provider: APIProviderConfig, model: String)],
         agentsPerModel: [String: Int],
         busyAgentsPerModel: [String: Int],
-        agentsPerProvider: [UUID: Int]
+        agentsPerProvider: [UUID: Int],
+        inFlightByProvider: [UUID: Int]
     ) {
         let enabledConfigured = providers.filter { $0.isEnabled && $0.isConfigured }
         let onlineConfigured = enabledConfigured.filter { providerStatuses[$0.id]?.isOnline != false }
@@ -387,24 +395,31 @@ enum ModelRouter: Sendable {
             agentsPerProvider[a.providerId, default: 0] += 1
         }
 
+        var inFlightByProvider: [UUID: Int] = [:]
+        for (k, v) in modelMetrics where v.inFlightCount > 0 {
+            inFlightByProvider[k.providerId, default: 0] += v.inFlightCount
+        }
+
         let uncooledPool = pool.filter { item in
             let cooledProv = providerCooldowns[item.provider.id].map { now < $0 } ?? false
             let key = ModelRouteKey(providerId: item.provider.id, modelId: item.model)
             return !cooledProv && (modelMetrics[key]?.isInCooldown(now: now) != true)
         }
         let scoringPool = uncooledPool.isEmpty ? pool : uncooledPool
-        return (pool, scoringPool, agentsPerModel, busyAgentsPerModel, agentsPerProvider)
+        return (pool, scoringPool, agentsPerModel, busyAgentsPerModel, agentsPerProvider, inFlightByProvider)
     }
 
     private static func evaluateSingleCandidate(
         provider p: APIProviderConfig,
         model m: String,
         specialty: RoleSpecialty,
+        lowerPatterns: [String],
         lowerReq: String,
         isAutoRequest: Bool,
         agentsPerModel: [String: Int],
         busyAgentsPerModel: [String: Int],
         agentsPerProvider: [UUID: Int],
+        inFlightByProvider: [UUID: Int],
         providerStatuses: [UUID: ProviderHealthStatus],
         providerCooldowns: [UUID: Date],
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
@@ -416,11 +431,10 @@ enum ModelRouter: Sendable {
         var score = 0.0
         var reasons: [String] = []
 
-        let patterns = specialty.preferredModelPatterns
-        if let exactIdx = patterns.firstIndex(where: { lowerM == $0.lowercased() }) {
+        if let exactIdx = lowerPatterns.firstIndex(of: lowerM) {
             score += Double(124 - exactIdx * 11)
             reasons.append("rol #\(exactIdx + 1)")
-        } else if let partialIdx = patterns.firstIndex(where: { lowerM.contains($0.lowercased()) || $0.lowercased().contains(lowerM) }) {
+        } else if let partialIdx = lowerPatterns.firstIndex(where: { lowerM.contains($0) || $0.contains(lowerM) }) {
             score += Double(94 - partialIdx * 9)
             reasons.append("rol ailesi")
         } else {
@@ -457,7 +471,7 @@ enum ModelRouter: Sendable {
 
         let inFlight = metrics?.inFlightCount ?? 0
         if inFlight > 0 { score -= Double(inFlight) * 145.0; reasons.append("aktif yoğunluk(\(inFlight))") }
-        let provInFlight = modelMetrics.filter { $0.key.providerId == p.id }.reduce(0) { $0 + $1.value.inFlightCount }
+        let provInFlight = inFlightByProvider[p.id, default: 0]
         if provInFlight > 0 { score -= Double(provInFlight) * 30.0 }
         if p.kind == .evren && provInFlight >= 3 { score -= 220.0; reasons.append("EVREN eşzamanlı sınır(\(provInFlight)/4)") }
 
@@ -514,16 +528,19 @@ enum ModelRouter: Sendable {
             modelMetrics: modelMetrics,
             now: now
         )
+        let lowerPatterns = specialty.lowerPreferredPatterns
         let raw = eval.scoringPool.map { item -> ModelCandidateSuggestion in
             let res = evaluateSingleCandidate(
                 provider: item.provider,
                 model: item.model,
                 specialty: specialty,
+                lowerPatterns: lowerPatterns,
                 lowerReq: "auto",
                 isAutoRequest: true,
                 agentsPerModel: eval.agentsPerModel,
                 busyAgentsPerModel: eval.busyAgentsPerModel,
                 agentsPerProvider: eval.agentsPerProvider,
+                inFlightByProvider: eval.inFlightByProvider,
                 providerStatuses: providerStatuses,
                 providerCooldowns: providerCooldowns,
                 modelMetrics: modelMetrics,

@@ -236,7 +236,7 @@ struct ToolCallBadgeView: View {
                     }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .liquidGlassCard(cornerRadius: 8, tint: effectiveColor, interactive: !call.output.isEmpty)
+                .liquidGlassCard(cornerRadius: 8, tint: effectiveColor, interactive: false)
             }
             .buttonStyle(.plain)
 
@@ -445,7 +445,7 @@ struct ChatMessageBubbleView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 9).padding(.vertical, 5)
-                .liquidGlassCard(cornerRadius: 9, tint: groupTint, interactive: true)
+                .liquidGlassCard(cornerRadius: 9, tint: groupTint, interactive: false)
             }
             .buttonStyle(.plain)
 
@@ -491,7 +491,7 @@ struct ChatMessageBubbleView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .liquidGlassCard(cornerRadius: 11, tint: .teal, interactive: true)
+        .liquidGlassCard(cornerRadius: 11, tint: .teal, interactive: false)
     }
 
     @ViewBuilder
@@ -635,6 +635,7 @@ struct AgentInspectorView: View {
                             if let p = engine.provider(for: newId) {
                                 u.modelId = p.defaultModel.isEmpty ? (p.models.first ?? "") : p.defaultModel
                             }
+                            u.agyConversationId = nil
                             engine.updateAgent(u)
                         }
                     )) {
@@ -646,16 +647,11 @@ struct AgentInspectorView: View {
                     let regularModels = models.filter { !freeModels.contains($0) }
 
                     Menu {
-                        let others = engine.agents.filter { $0.id != agent.id }
-                        let recs = ModelRouter.suggestTopCandidates(
+                        let recs = engine.suggestedModelCandidates(
                             name: agent.name,
                             title: agent.title,
-                            systemPrompt: agent.systemPrompt,
-                            providers: engine.providers,
-                            existingAgents: others,
-                            providerStatuses: engine.providerStatuses,
-                            providerCooldowns: engine.providerCooldowns,
-                            modelMetrics: engine.modelMetrics,
+                            prompt: agent.systemPrompt,
+                            excludeAgentId: agent.id,
                             limit: 5
                         )
                         if !recs.isEmpty {
@@ -665,6 +661,7 @@ struct AgentInspectorView: View {
                                         var u = agent
                                         u.providerId = r.provider.id
                                         u.modelId = r.modelId
+                                        u.agyConversationId = nil
                                         engine.updateAgent(u)
                                     }
                                 }
@@ -676,14 +673,14 @@ struct AgentInspectorView: View {
                         if !freeModels.isEmpty {
                             Section("🎁 Ücretsiz Modeller") {
                                 ForEach(freeModels, id: \.self) { m in
-                                    Button("🎁 " + m) { var u = agent; u.modelId = m; engine.updateAgent(u) }
+                                    Button("🎁 " + m) { var u = agent; u.modelId = m; u.agyConversationId = nil; engine.updateAgent(u) }
                                 }
                             }
                         }
                         if !regularModels.isEmpty {
                             Section("Standart & Diğer Modeller") {
                                 ForEach(regularModels, id: \.self) { m in
-                                    Button(m) { var u = agent; u.modelId = m; engine.updateAgent(u) }
+                                    Button(m) { var u = agent; u.modelId = m; u.agyConversationId = nil; engine.updateAgent(u) }
                                 }
                             }
                         }
@@ -713,6 +710,7 @@ struct AgentInspectorView: View {
                         u.providerId = decision.provider.id
                         u.modelId = decision.modelId
                         u.fallbackModelIds = decision.fallbackModelIds
+                        u.agyConversationId = nil
                         engine.updateAgent(u)
                     } label: {
                         Image(systemName: "sparkles")
@@ -757,7 +755,7 @@ struct AgentInspectorView: View {
                                 Label("Sona Git", systemImage: "arrow.down.circle.fill")
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 10).padding(.vertical, 5)
-                                    .liquidGlassCapsule(tint: .accentColor, interactive: true)
+                                    .liquidGlassCapsule(tint: .accentColor, interactive: false)
                             }
                             .buttonStyle(.plain)
                             .padding(10)
@@ -867,6 +865,7 @@ struct AgentEditSheet: View {
                                 get: { validProvId },
                                 set: { newId in
                                     draft.providerId = newId
+                                    draft.agyConversationId = nil
                                     if let p = engine.provider(for: newId) {
                                         draft.modelId = p.defaultModel.isEmpty ? (p.models.first ?? "") : p.defaultModel
                                     }
@@ -913,7 +912,7 @@ struct AgentEditSheet: View {
                                     Label("Akıllı Seç", systemImage: "sparkles")
                                         .font(.system(size: 10, weight: .semibold))
                                         .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .liquidGlassCapsule(tint: .mint, interactive: true)
+                                        .liquidGlassCapsule(tint: .mint, interactive: false)
                                 }
                                 .buttonStyle(.plain)
                                 Spacer()
@@ -964,7 +963,7 @@ struct AgentEditSheet: View {
                                                         .font(.system(size: 10, weight: isSelected ? .bold : .regular, design: .monospaced))
                                                 }
                                                 .padding(.horizontal, 8).padding(.vertical, 3.5)
-                                                .liquidGlassCapsule(tint: isSelected ? .accentColor : nil, interactive: true)
+                                                .liquidGlassCapsule(tint: isSelected ? .accentColor : nil, interactive: false)
                                             }
                                             .buttonStyle(.plain)
                                         }

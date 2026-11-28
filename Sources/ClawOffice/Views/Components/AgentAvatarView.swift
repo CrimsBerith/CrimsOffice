@@ -251,7 +251,7 @@ private struct ArticulatedLegoMinifigCanvas: View {
     private var isBusy: Bool { status.isBusy }
 
     var body: some View {
-        let shouldAnimate = !bustOnly && !reduceMotion && (isWalking || isBusy || status == .chatting || status == .collaborating || status == .improving || status == .error)
+        let shouldAnimate = !bustOnly && !reduceMotion && (isWalking || isBusy || status == .collaborating || status == .improving || status == .error)
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldAnimate)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let walkCycle = (t + phaseOffset) * 9.0
@@ -868,7 +868,7 @@ struct AgentAvatarView: View {
     private var compactBody: some View {
         let style = LegoMinifigStyle.resolve(assetName: resolvedAsset, fallbackAccent: agent.accentHex)
         return ZStack {
-            if agent.status.isBusy || agent.status == .chatting {
+            if agent.status.isBusy {
                 PulseRingView(color: statusColor, size: size)
             } else if isSelected {
                 Circle()
@@ -1022,7 +1022,7 @@ struct LegoAvatarPickerStrip: View {
                             .liquidGlassCard(
                                 cornerRadius: 12,
                                 tint: isSel ? Color(hex: accentHex) : nil,
-                                interactive: true
+                                interactive: false
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)

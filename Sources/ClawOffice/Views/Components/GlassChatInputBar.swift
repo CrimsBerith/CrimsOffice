@@ -56,7 +56,7 @@ struct GlassChatInputBar: View {
             }
             .padding(.horizontal, compact ? 8 : 10)
             .padding(.vertical, compact ? 6 : 7)
-            .liquidGlassCard(cornerRadius: compact ? 12 : 14, interactive: true)
+            .liquidGlassCard(cornerRadius: compact ? 12 : 14, interactive: false)
 
             HStack(spacing: 6) {
                 if !text.isEmpty {

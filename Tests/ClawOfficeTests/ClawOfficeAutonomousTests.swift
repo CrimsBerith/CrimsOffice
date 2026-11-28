@@ -2598,4 +2598,139 @@ final class ClawOfficeAutonomousTests: XCTestCase {
         XCTAssertEqual(batchPayloads.count, 4)
         XCTAssertGreaterThan(Set(batchPayloads.map { $0.modelName.lowercased() }).count, 1, "Concurrent Swarm payload builder must diversify identical models")
     }
+
+    @MainActor
+    func testReasoningOnlyRejectionMalformedToolTagRecoveryAndBatchAuthRouting() async throws {
+        // 1. ModelRouter excludes async :batch / -batch models and OfficeEngine.init migrates non-chat agent assignments
+        XCTAssertFalse(ModelRouter.isChatCapableModel("z-ai/glm-5.3:batch"))
+        XCTAssertFalse(ModelRouter.isChatCapableModel("openai/gpt-oss-batch"))
+        XCTAssertTrue(ModelRouter.isChatCapableModel("deepseek-v4.1-flash"))
+
+        let evren = APIProviderConfig(
+            name: "EVREN", kind: .evren, baseURL: "https://evren.example/v1", apiKey: "k-evren",
+            models: ["deepseek-v4.1-flash", "glm-5.3"], defaultModel: "deepseek-v4.1-flash"
+        )
+        let kilo = APIProviderConfig(
+            name: "Kilo", kind: .kilo, baseURL: "https://kilo.example/v1", apiKey: "k-bad",
+            models: ["kilo-auto/free"], defaultModel: "kilo-auto/free"
+        )
+        let batchAgent = OfficeAgent(
+            name: "TamirciBatch", title: "Dev", emoji: "🔧", avatarAsset: "", symbolName: "wrench",
+            accentHex: "#38BDF8", providerId: evren.id, modelId: "z-ai/glm-5.3:batch",
+            systemPrompt: "Fix bugs", deskPosition: Point2D(x: 0.3, y: 0.3), currentPosition: Point2D(x: 0.3, y: 0.3)
+        )
+        let engine = OfficeEngine(
+            persistConfig: false,
+            customWorkspacePath: tmpWorkspace.path,
+            customOpenClawHome: tmpOpenClaw.path,
+            customProviders: [evren, kilo],
+            customAgents: [batchAgent]
+        )
+        let migratedModel = engine.agents.first(where: { $0.id == batchAgent.id })?.modelId ?? ""
+        XCTAssertTrue(ModelRouter.isChatCapableModel(migratedModel), "Non-chat :batch model must auto-migrate on startup")
+
+        // 2. Fatal 401 failure marks providerStatuses offline until updateProvider saves new credentials
+        engine.recordModelFailure(
+            provider: kilo,
+            modelId: "kilo-auto/free",
+            error: LLMClientError.httpError(401, "Unauthorized")
+        )
+        XCTAssertEqual(engine.providerStatuses[kilo.id]?.isOnline, false)
+        var updatedKilo = kilo
+        updatedKilo.apiKey = "k-fresh"
+        engine.updateProvider(updatedKilo)
+        XCTAssertNil(engine.providerStatuses[kilo.id])
+        XCTAssertFalse(engine.isProviderInCooldown(kilo.id))
+
+        // 3. stripToolTags strips orphan </tool> outside code fences and detects malformed/unclosed tags
+        let brokenOutput = "Analiz tamamlandı\n</tool>\nORPHAN_AFTER\n```\n<tool name=\"read_file\">x</tool>\n```"
+        XCTAssertTrue(PowerShellTools.hasMalformedOrIncompleteToolTag(in: brokenOutput))
+        let cleaned = PowerShellTools.stripToolTags(from: brokenOutput, stripTrailingIncomplete: true)
+        XCTAssertFalse(cleaned.contains("</tool>\nORPHAN_AFTER"), "Orphan </tool> outside fence must be stripped")
+        XCTAssertTrue(cleaned.contains("ORPHAN_AFTER"))
+        XCTAssertTrue(cleaned.contains("<tool name=\"read_file\">x</tool>"), "Tool syntax inside code fence must stay intact")
+
+        let unclosedOutput = "Şimdi okuyorum\n<tool name=\"read_file\">Package.swift"
+        XCTAssertTrue(PowerShellTools.hasMalformedOrIncompleteToolTag(in: unclosedOutput))
+        XCTAssertFalse(PowerShellTools.hasMalformedOrIncompleteToolTag(in: "Normal metin `<tool name=\"x\">` örneği."))
+
+        // 4. LLMClient rejects reasoning-only empty content in both streaming SSE and non-streaming JSON modes
+        let portURL = tmpRoot.appendingPathComponent("reasoning_port.txt")
+        let scriptURL = tmpRoot.appendingPathComponent("reasoning_server.py")
+        let script = """
+        import http.server, json, os, socketserver
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                if body.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{"reasoning_content":"only thinking"}}],"model":"r1"}\\n\\n')
+                    self.wfile.write(b'data: [DONE]\\n\\n')
+                    self.wfile.flush()
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    payload = {"model":"r1","choices":[{"message":{"role":"assistant","content":"","reasoning_content":"only thinking"}}]}
+                    self.wfile.write(json.dumps(payload).encode("utf-8"))
+
+        class ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        srv = ThreadedServer(("127.0.0.1", 0), Handler)
+        with open(\(String(reflecting: portURL.path + ".tmp")), "w") as f:
+            f.write(str(srv.server_port))
+        os.replace(\(String(reflecting: portURL.path + ".tmp")), \(String(reflecting: portURL.path)))
+        srv.serve_forever()
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [scriptURL.path]
+        try proc.run()
+        defer {
+            if proc.isRunning {
+                proc.terminate()
+                proc.waitUntilExit()
+            }
+        }
+
+        var port: Int? = nil
+        for _ in 0..<50 {
+            if let s = try? String(contentsOf: portURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+               let p = Int(s) {
+                port = p
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let resolvedPort = try XCTUnwrap(port)
+        let prov = APIProviderConfig(
+            name: "ReasoningOnly", kind: .custom, baseURL: "http://127.0.0.1:\(resolvedPort)/v1",
+            apiKey: "", authStyle: .none, models: ["r1"], defaultModel: "r1"
+        )
+
+        for streamFlag in [true, false] {
+            do {
+                _ = try await LLMClient.shared.streamChat(
+                    provider: prov, model: "r1", systemPrompt: "sys",
+                    messages: [ChatMessage(role: "user", content: "hi")],
+                    temperature: 0.1, stream: streamFlag, onDelta: { _ in }
+                )
+                XCTFail("Reasoning-only response (stream=\(streamFlag)) must throw instead of silently returning empty content")
+            } catch {
+                XCTAssertTrue(
+                    error.localizedDescription.contains("502") || error.localizedDescription.contains("boş"),
+                    "Unexpected error: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
 }
