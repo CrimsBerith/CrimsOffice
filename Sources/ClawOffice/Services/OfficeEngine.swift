@@ -81,12 +81,6 @@ final class ConfigStore {
         lastLoadWarning = nil
         var didNormalize = migrateAPIKeysToKeychainIfNeeded(&cfg)
 
-        // Ensure disabled Antigravity CLI backend cannot stay active under policy
-        for i in cfg.providers.indices where cfg.providers[i].kind == .antigravityCLI && cfg.providers[i].isEnabled {
-            cfg.providers[i].isEnabled = false
-            didNormalize = true
-        }
-
         // Run one-time schema v2 migrations without clobbering intentional user overrides on every launch
         if cfg.schemaVersion < 2 {
             for i in cfg.providers.indices {
@@ -110,6 +104,17 @@ final class ConfigStore {
                 }
             }
             cfg.schemaVersion = 2
+            didNormalize = true
+        }
+
+        // One-time schema v3 migration: re-enable Antigravity CLI when local `agy` binary is present
+        if cfg.schemaVersion < 3 {
+            for i in cfg.providers.indices where cfg.providers[i].kind == .antigravityCLI {
+                if APIProviderConfig.resolveAntigravityCLIPath(hint: cfg.providers[i].normalizedBaseURL) != nil {
+                    cfg.providers[i].isEnabled = true
+                }
+            }
+            cfg.schemaVersion = 3
             didNormalize = true
         }
 
@@ -519,24 +524,23 @@ final class OfficeEngine: ObservableObject {
         }
         self.selectedAgentId = self.agents.first?.id
 
-        // Auto-link/migrate agents assigned to removed/disabled/unconfigured providers onto healthy HTTP providers
-        let hasHealthyHttp = self.providers.contains { $0.kind != .antigravityCLI && $0.isEnabled && $0.isConfigured }
-        if hasHealthyHttp {
+        // Auto-link/migrate agents assigned to removed/disabled/unconfigured providers onto healthy active providers
+        let hasHealthyProvider = self.providers.contains { $0.isEnabled && $0.isConfigured }
+        if hasHealthyProvider {
             var didReassign = false
             for idx in self.agents.indices {
                 let currentP = self.provider(for: self.agents[idx].providerId)
-                let needsMigration = currentP == nil || !currentP!.isEnabled || !currentP!.isConfigured || currentP!.kind == .antigravityCLI
+                let needsMigration = currentP == nil || !currentP!.isEnabled || !currentP!.isConfigured
                 if needsMigration {
                     let existingModel = self.agents[idx].modelId.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let modelSupportedOnHttp = !existingModel.isEmpty
+                    let modelSupportedOnActive = !existingModel.isEmpty
                         && existingModel.lowercased() != "auto"
-                        && currentP?.kind != .antigravityCLI
-                        && self.providers.contains { $0.isEnabled && $0.isConfigured && $0.kind != .antigravityCLI && SwarmsRuntimeService.providerSupportsModel($0, modelId: existingModel) }
+                        && self.providers.contains { $0.isEnabled && $0.isConfigured && SwarmsRuntimeService.providerSupportsModel($0, modelId: existingModel) }
                     let decision = ModelRouter.selectModelForHire(
                         name: self.agents[idx].name,
                         title: self.agents[idx].title,
                         systemPrompt: self.agents[idx].systemPrompt,
-                        requestedModel: modelSupportedOnHttp ? existingModel : "auto",
+                        requestedModel: modelSupportedOnActive ? existingModel : "auto",
                         providers: self.providers,
                         existingAgents: self.agents.enumerated().filter { $0.offset != idx }.map(\.element),
                         providerStatuses: self.providerStatuses,
@@ -588,7 +592,7 @@ final class OfficeEngine: ObservableObject {
     func saveConfig() {
         guard persistConfig else { return }
         ConfigStore.shared.save(AppConfig(
-            schemaVersion: 2,
+            schemaVersion: 3,
             providers: providers,
             agents: agents,
             workspacePath: workspacePath,
@@ -815,15 +819,6 @@ final class OfficeEngine: ObservableObject {
             await withTaskGroup(of: (UUID, ProviderHealthStatus).self) { [weak self] group in
                 for p in snapshot {
                     group.addTask {
-                        if p.kind == .antigravityCLI {
-                            return (p.id, ProviderHealthStatus(
-                                providerId: p.id,
-                                isOnline: false,
-                                latencyMs: 0,
-                                lastChecked: Date(),
-                                statusMessage: "Devre dışı"
-                            ))
-                        }
                         let r = await LLMClient.shared.ping(provider: p)
                         return (p.id, ProviderHealthStatus(
                             providerId: p.id,
@@ -1517,8 +1512,7 @@ final class OfficeEngine: ObservableObject {
         if !isAutoModel,
            let rp = requestedProv,
            rp.isEnabled,
-           rp.isConfigured,
-           rp.kind != .antigravityCLI {
+           rp.isConfigured {
             finalProviderId = rp.id
             finalModelId = trimmedModelReq
         } else {
@@ -1578,8 +1572,9 @@ final class OfficeEngine: ObservableObject {
         agentFacingLeft.removeAll()
         flyingPackets.removeAll()
         searchedTopicsByAgent.removeAll()
-        let evrenId = providers.first(where: { $0.kind == .evren })?.id ?? (providers.first(where: { $0.kind != .antigravityCLI })?.id ?? UUID())
-        agents = OfficeAgent.defaultAgents(antigravityId: nil, evrenId: evrenId)
+        let agyId = providers.first(where: { $0.kind == .antigravityCLI && $0.isEnabled && $0.isConfigured })?.id
+        let evrenId = providers.first(where: { $0.kind == .evren })?.id ?? (providers.first?.id ?? UUID())
+        agents = OfficeAgent.defaultAgents(antigravityId: agyId, evrenId: evrenId)
         selectedAgentId = agents.first?.id
         officeDialogues.removeAll()
         activeBeams.removeAll()
@@ -3912,7 +3907,7 @@ final class OfficeEngine: ObservableObject {
         var workingRoster = agents
         var claimedModels: Set<String> = []
         let totalHealthyChatModels = providers
-            .filter { $0.isEnabled && $0.isConfigured && $0.kind != .antigravityCLI && !isProviderInCooldown($0.id) && (providerStatuses[$0.id]?.isOnline != false) }
+            .filter { $0.isEnabled && $0.isConfigured && !isProviderInCooldown($0.id) && (providerStatuses[$0.id]?.isOnline != false) }
             .flatMap { $0.uniqueModels }
             .filter { ModelRouter.isChatCapableModel($0) }
             .reduce(into: Set<String>()) { $0.insert($1.lowercased()) }
@@ -3923,7 +3918,6 @@ final class OfficeEngine: ObservableObject {
             let currentProv = provider(for: a.providerId)
             let provHealthy = (currentProv?.isEnabled == true)
                 && (currentProv?.isConfigured == true)
-                && (currentProv?.kind != .antigravityCLI)
                 && !isProviderInCooldown(a.providerId)
                 && (providerStatuses[a.providerId]?.isOnline != false)
             let modelHealthy = !isModelInCooldown(providerId: a.providerId, modelId: a.modelId)

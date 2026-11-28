@@ -279,7 +279,7 @@ struct OfficeFloorView: View {
                             statusPill("\(git.branch)\(git.dirtyCount > 0 ? " (\(git.dirtyCount))" : "")", active: true, color: git.dirtyCount > 0 ? .yellow : .mint)
                         }
 
-                        ForEach(engine.providers.filter { $0.isEnabled && $0.kind != .antigravityCLI }) { p in
+                        ForEach(engine.providers.filter { $0.isEnabled }) { p in
                             let health = engine.providerStatuses[p.id]
                             let tintCol: Color = health != nil ? (health!.isOnline ? .green : .red) : (p.isConfigured ? .blue : .gray)
                             Button {
@@ -1224,7 +1224,7 @@ struct OfficeFloorView: View {
                                     }
                                 }
                             }
-                            ForEach(engine.providers.filter { $0.isEnabled && $0.isConfigured && $0.kind != .antigravityCLI && !$0.uniqueModels.isEmpty }) { p in
+                            ForEach(engine.providers.filter { $0.isEnabled && $0.isConfigured && !$0.uniqueModels.isEmpty }) { p in
                                 Menu(p.name) {
                                     ForEach(p.uniqueModels.prefix(20), id: \.self) { m in
                                         Button {

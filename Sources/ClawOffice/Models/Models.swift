@@ -150,8 +150,7 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
 
     var isConfigured: Bool {
         if kind == .antigravityCLI {
-            // Antigravity CLI backend is disabled by workspace policy in LLMClient
-            return false
+            return Self.resolveAntigravityCLIPath(hint: normalizedBaseURL) != nil
         }
         let cleaned = normalizedBaseURL
         guard !cleaned.isEmpty,
@@ -242,13 +241,15 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                     "gemini-4-hydrogen-medium",
                     "gemini-4-hydrogen-low",
                     "gemini-3.8-flash-high",
+                    "gemini-3.8-flash-medium",
+                    "gemini-3.8-flash-low",
                     "claude-sonnet-4-6",
                     "claude-opus-4-6-thinking",
                     "gpt-oss-120b-medium"
                 ],
                 defaultModel: "gemini-4-hydrogen-xhigh",
-                isEnabled: false,
-                fallbackProviderId: openRouterId
+                isEnabled: true,
+                fallbackProviderId: evrenId
             ),
             APIProviderConfig(
                 id: evrenId,
@@ -1250,9 +1251,9 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
     }
 
     static func defaultAgents(antigravityId: UUID?, evrenId: UUID) -> [OfficeAgent] {
-        _ = antigravityId
-        let targetProvId = evrenId
-        let targetModel = "deepseek-v4.1-flash"
+        let hasAgy = antigravityId != nil && APIProviderConfig.resolveAntigravityCLIPath() != nil
+        let targetProvId = hasAgy ? (antigravityId ?? evrenId) : evrenId
+        let targetModel = hasAgy ? "gemini-4-hydrogen-xhigh" : "deepseek-v4.1-flash"
         return [
             OfficeAgent(
                 name: "Atlas",

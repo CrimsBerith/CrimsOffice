@@ -65,9 +65,7 @@ struct ProvidersSettingsView: View {
                         }
                     }
 
-                    let activeProviders = engine.providers.filter { !($0.kind == .antigravityCLI && !$0.isEnabled) }
-                    let policyDisabledProviders = engine.providers.filter { $0.kind == .antigravityCLI && !$0.isEnabled }
-                    ForEach(activeProviders) { prov in
+                    ForEach(engine.providers) { prov in
                         ProviderCard(
                             provider: prov,
                             healthStatus: engine.providerStatuses[prov.id],
@@ -80,25 +78,6 @@ struct ProvidersSettingsView: View {
                             onEvrenQuota: { run(prov.id) { await engine.checkEvrenQuota(for: prov.id) } },
                             onDelete: prov.kind == .custom ? { engine.deleteProvider(id: prov.id) } : nil
                         )
-                    }
-                    if !policyDisabledProviders.isEmpty {
-                        DisclosureGroup("Politika Gereği Devre Dışı (\(policyDisabledProviders.count))") {
-                            ForEach(policyDisabledProviders) { prov in
-                                HStack {
-                                    Image(systemName: prov.kind.symbolName).foregroundStyle(.secondary)
-                                    Text(prov.name).font(.callout).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("Devre Dışı")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .liquidGlassCapsule(tint: .gray, interactive: false)
-                                }
-                                .padding(10)
-                                .liquidGlassCard(cornerRadius: 12)
-                            }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
                     }
                 }.padding(22)
             }

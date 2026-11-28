@@ -623,7 +623,7 @@ struct AgentInspectorView: View {
                 Divider()
 
                 HStack(spacing: 8) {
-                    let activeProvs = engine.providers.filter { $0.kind != .antigravityCLI && $0.isEnabled }
+                    let activeProvs = engine.providers.filter { $0.isEnabled }
                     let displayProvs = activeProvs.isEmpty ? engine.providers : activeProvs
                     let validProviderId = displayProvs.contains(where: { $0.id == agent.providerId })
                         ? agent.providerId
@@ -859,7 +859,7 @@ struct AgentEditSheet: View {
                         }
 
                         HStack(spacing: 10) {
-                            let activeProvs = engine.providers.filter { ($0.kind != .antigravityCLI && $0.isEnabled) || $0.id == draft.providerId }
+                            let activeProvs = engine.providers.filter { $0.isEnabled || $0.id == draft.providerId }
                             let validProvId = activeProvs.contains(where: { $0.id == draft.providerId })
                                 ? draft.providerId
                                 : (activeProvs.first?.id ?? draft.providerId)

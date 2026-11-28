@@ -267,8 +267,41 @@ final class ClawOfficeAutonomousTests: XCTestCase {
     }
 
     func testLive02_AgyToolsEditTrackingAndConversationResume() async throws {
-        // User directive: never use Antigravity CLI. Skip unconditionally.
-        throw XCTSkip("Antigravity CLI (agy) is disabled by user policy.")
+        _ = try makeMiniSwiftProject(buggyMath: false)
+        let engine = OfficeEngine(persistConfig: false, customWorkspacePath: tmpWorkspace.path, customOpenClawHome: tmpOpenClaw.path)
+        engine.allowFileWrites = true
+        guard let agyProv = engine.providers.first(where: { $0.kind == .antigravityCLI && $0.isConfigured }) else {
+            throw XCTSkip("Antigravity CLI (agy) not configured.")
+        }
+
+        let agent = engine.hireAgent(name: "HidrojenTest", title: "Mimari Analist", emoji: "🧪", modelId: "gemini-4-hydrogen-high", systemPrompt: "Kısa ve kesin Türkçe cevap ver.", hiredBy: nil).agent!
+        if let idx = engine.agents.firstIndex(where: { $0.id == agent.id }) {
+            engine.agents[idx].providerId = agyProv.id
+            engine.agents[idx].modelId = "gemini-4-hydrogen-high"
+        }
+
+        let beforeNonce = engine.workspaceRefreshNonce
+        let r1 = await engine.executeTurn(
+            agentId: agent.id,
+            prompt: "Sources/MiniLib/MathHelper.swift dosyasını oku, içine `public static func sub(_ a: Int, _ b: Int) -> Int { a - b }` metodunu edit_file/replace_file_content ile ekle ve şu kodu hatırla: HYDRO99.",
+            zone: .desk
+        )
+        XCTAssertNotNil(r1)
+        XCTAssertGreaterThan(engine.workspaceRefreshNonce, beforeNonce, "agy edit_file/write should bump workspaceRefreshNonce")
+        XCTAssertFalse(engine.fileEdits.isEmpty, "agy edit should append FileEditRecord")
+
+        let savedCid = engine.agents.first(where: { $0.id == agent.id })?.agyConversationId
+        XCTAssertNotNil(savedCid, "agy conversation_id should persist for session reuse")
+
+        let r2 = await engine.executeTurn(
+            agentId: agent.id,
+            prompt: "Bir önceki mesajda hatırlamanı söylediğim gizli kod ve eklediğin fonksiyon adı neydi?",
+            zone: .desk
+        )
+        XCTAssertNotNil(r2)
+        let r2Text = r2 ?? ""
+        XCTAssertTrue(r2Text.contains("HYDRO99"), "Resumed session lost HYDRO99: \(r2Text)")
+        XCTAssertTrue(r2Text.contains("sub"), "Resumed session lost function name: \(r2Text)")
     }
 
     func testLive03_ReActTeamTools_ListAddTemplateHireDelegateDismiss() async throws {
@@ -1192,11 +1225,25 @@ final class ClawOfficeAutonomousTests: XCTestCase {
             models: ["llama-3.3-70b-versatile"],
             defaultModel: "llama-3.3-70b-versatile"
         )
+        let atlasLead = OfficeAgent(
+            name: "Atlas",
+            title: "Sistem Mimarı",
+            emoji: "🧠",
+            avatarAsset: "bikini_crimson",
+            symbolName: "cpu.fill",
+            accentHex: "#E11D48",
+            providerId: evren.id,
+            modelId: "deepseek-v4.1-flash",
+            systemPrompt: "Sistem Mimarı",
+            deskPosition: Point2D(x: 0.5, y: 0.2),
+            currentPosition: Point2D(x: 0.5, y: 0.2)
+        )
         let engine = OfficeEngine(
             persistConfig: false,
             customWorkspacePath: tmpWorkspace.path,
             customOpenClawHome: tmpOpenClaw.path,
-            customProviders: [evren, groq]
+            customProviders: [evren, groq],
+            customAgents: [atlasLead]
         )
 
         // 1. Role-aware hiring must not default every specialist to deepseek
@@ -1334,8 +1381,8 @@ final class ClawOfficeAutonomousTests: XCTestCase {
         )
         XCTAssertEqual(payloads.count, 2)
         XCTAssertEqual(payloads[0].role, "architect")
-        // Antigravity CLI is disabled by policy so Swarms safely promotes agent onto healthy EVREN
-        XCTAssertEqual(payloads[0].provider.kind, "evren")
+        XCTAssertEqual(payloads[0].provider.kind, "antigravityCLI")
+        XCTAssertEqual(payloads[0].fallbackProvider?.kind, "evren")
         XCTAssertEqual(payloads[1].role, "developer")
         XCTAssertEqual(payloads[1].provider.authStyle, "bearerAndXApiKey")
         XCTAssertEqual(payloads[1].provider.apiKey, "evren_test_key_123")
@@ -2452,23 +2499,32 @@ final class ClawOfficeAutonomousTests: XCTestCase {
         XCTAssertEqual(parsedSkill.name, "Clean Skill")
         XCTAssertTrue(parsedSkill.body.contains("Body section 2"))
 
-        // 5. Antigravity CLI is disabled consistently across config & migrated automatically to EVREN
+        // 5. Configured Antigravity CLI stays enabled & pinned; disabled provider or missing API key migrates onto healthy provider
         let evren = APIProviderConfig(name: "EVREN", kind: .evren, baseURL: "https://evren.example/v1", apiKey: "k", models: ["deepseek-v4.1-flash"], defaultModel: "deepseek-v4.1-flash")
-        let agy = APIProviderConfig(name: "Agy", kind: .antigravityCLI, baseURL: "/bin/sh", defaultModel: "gemini-4-hydrogen-xhigh")
-        XCTAssertFalse(agy.isConfigured)
+        let validAgy = APIProviderConfig(name: "AgyValid", kind: .antigravityCLI, baseURL: "/usr/bin/true", models: ["gemini-4-hydrogen-xhigh"], defaultModel: "gemini-4-hydrogen-xhigh")
+        let disabledAgy = APIProviderConfig(name: "AgyDisabled", kind: .antigravityCLI, baseURL: "/usr/bin/true", defaultModel: "gemini-4-hydrogen-xhigh", isEnabled: false)
+        let unconfiguredHttp = APIProviderConfig(name: "EmptyOpenRouter", kind: .openRouter, baseURL: "https://openrouter.ai/api/v1", apiKey: "", authStyle: .bearer, defaultModel: "openrouter/free")
+        XCTAssertTrue(validAgy.isConfigured)
+        XCTAssertFalse(unconfiguredHttp.isConfigured)
+        let activeAgyAgent = OfficeAgent(
+            name: "HydrogenLead", title: "Lead", emoji: "✨", avatarAsset: "", symbolName: "sparkles",
+            accentHex: "#4F46E5", providerId: validAgy.id, modelId: "gemini-4-hydrogen-xhigh",
+            systemPrompt: "Architecture lead", deskPosition: Point2D(x: 0.2, y: 0.2), currentPosition: Point2D(x: 0.2, y: 0.2)
+        )
         let strandedAgent = OfficeAgent(
             name: "Tamirci2", title: "Dev", emoji: "🔧", avatarAsset: "", symbolName: "wrench",
-            accentHex: "#38BDF8", providerId: agy.id, modelId: "gemini-4-hydrogen-xhigh",
+            accentHex: "#38BDF8", providerId: disabledAgy.id, modelId: "deepseek-v4.1-flash",
             systemPrompt: "Fix bugs", deskPosition: Point2D(x: 0.5, y: 0.5), currentPosition: Point2D(x: 0.5, y: 0.5)
         )
         let engine = OfficeEngine(
             persistConfig: false,
             customWorkspacePath: tmpWorkspace.path,
             customOpenClawHome: tmpOpenClaw.path,
-            customProviders: [agy, evren],
-            customAgents: [strandedAgent]
+            customProviders: [validAgy, disabledAgy, unconfiguredHttp, evren],
+            customAgents: [activeAgyAgent, strandedAgent]
         )
-        XCTAssertEqual(engine.agents.first?.providerId, evren.id, "Stranded antigravityCLI agent must migrate cleanly onto healthy EVREN provider")
+        XCTAssertEqual(engine.agents.first(where: { $0.name == "HydrogenLead" })?.providerId, validAgy.id, "Valid Antigravity CLI agent must stay on Antigravity CLI")
+        XCTAssertEqual(engine.agents.first(where: { $0.name == "Tamirci2" })?.providerId, evren.id, "Agent on disabled provider must migrate cleanly onto healthy EVREN")
 
         // 6. runCommand failing to spawn in nonexistent cwd must not crash suspended DispatchSource timer
         let failRes = await PowerShellTools.runCommand("echo hi", workspacePath: "/nonexistent-claw-dir-\(UUID().uuidString)")

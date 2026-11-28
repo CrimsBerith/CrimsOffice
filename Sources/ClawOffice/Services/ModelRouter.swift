@@ -64,59 +64,59 @@ enum RoleSpecialty: String, Sendable {
         switch self {
         case .architectureLead:
             return [
+                "gemini-4-hydrogen-xhigh",
                 "glm-5.3",
+                "claude-opus-4-6-thinking",
+                "gemini-4-hydrogen-high",
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "deepseek/deepseek-r1:free",
                 "deepseek-v4.1-flash",
                 "google/gemma-4-31b-it:free",
                 "llama-3.3-70b-versatile",
-                "meta-llama/llama-3.3-70b-instruct:free",
-                "qwen3.8-flash-next",
-                "gemma-4-31b",
-                "anthropic/claude-opus-5.5",
-                "openai/gpt-6.2-sol"
+                "qwen3.8-flash-next"
             ]
         case .coding:
             return [
                 "deepseek-v4.1-flash",
+                "claude-sonnet-4-6",
+                "gemini-4-hydrogen-high",
                 "qwen/qwen-2.5-coder-32b-instruct:free",
                 "qwen3.8-flash-next",
                 "google/gemma-4-26b-a4b-it:free",
                 "glm-5.3",
-                "anthropic/claude-sonnet-5.5",
                 "deepseek/deepseek-r1:free",
                 "llama-3.3-70b-versatile",
-                "kilo-auto/free",
-                "openrouter/free"
+                "kilo-auto/free"
             ]
         case .securityAuditQA:
             return [
                 "deepseek/deepseek-r1:free",
                 "glm-5.3",
+                "claude-sonnet-4-6",
+                "gemini-4-hydrogen-high",
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "qwen3.8-flash-next",
                 "deepseek-v4.1-flash",
                 "llama-3.3-70b-versatile",
-                "meta-llama/llama-3.3-70b-instruct:free",
-                "google/gemma-4-31b-it:free",
                 "openrouter/free"
             ]
         case .researchDocs:
             return [
                 "qwen3.8-flash-next",
+                "gemini-3.8-flash-high",
                 "inclusionai/ling-3.2-flash:free",
                 "baidu/ernie-5.5-flash-preview:free",
                 "nvidia/nemotron-3.5-lightning:free",
                 "google/gemini-4-neon",
                 "llama-3.3-70b-versatile",
                 "glm-5.3",
-                "deepseek-v4.1-flash",
-                "meta-llama/llama-3.3-70b-instruct:free"
+                "deepseek-v4.1-flash"
             ]
         case .uiuxDesign:
             return [
                 "gemma-4-31b",
                 "google/gemma-4-31b-it:free",
+                "gemini-4-hydrogen-medium",
                 "qwen3-vl-30b",
                 "nvidia/nemotron-3.5-super-vl:free",
                 "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
@@ -128,24 +128,23 @@ enum RoleSpecialty: String, Sendable {
             return [
                 "google/gemma-4-26b-a4b-it:free",
                 "qwen3.8-flash-next",
+                "gemini-4-hydrogen-medium",
                 "llama-3.3-70b-versatile",
                 "qwen/qwen-2.5-coder-32b-instruct:free",
                 "deepseek-v4.1-flash",
                 "nvidia/nemotron-3.5-lightning:free",
-                "glm-5.3",
-                "kilo-auto/free"
+                "glm-5.3"
             ]
         case .general:
             return [
                 "glm-5.3",
                 "qwen3.8-flash-next",
+                "gemini-4-hydrogen-high",
                 "google/gemma-4-31b-it:free",
                 "deepseek-v4.1-flash",
                 "gemma-4-31b",
                 "llama-3.3-70b-versatile",
-                "inclusionai/ling-3.2-flash:free",
-                "kilo-auto/free",
-                "openrouter/free"
+                "kilo-auto/free"
             ]
         }
     }
@@ -311,7 +310,7 @@ enum ModelRouter: Sendable {
 
         let chosen = scored.first ?? (
             provider: providers.first ?? APIProviderConfig.defaultProviders()[0],
-            model: trimmedRequest.isEmpty ? "deepseek-v4.1-flash" : trimmedRequest,
+            model: trimmedRequest.isEmpty ? "gemini-4-hydrogen-xhigh" : trimmedRequest,
             score: 0,
             note: "varsayılan"
         )
@@ -360,12 +359,12 @@ enum ModelRouter: Sendable {
         busyAgentsPerModel: [String: Int],
         agentsPerProvider: [UUID: Int]
     ) {
-        let enabledConfigured = providers.filter { $0.isEnabled && $0.isConfigured && $0.kind != .antigravityCLI }
+        let enabledConfigured = providers.filter { $0.isEnabled && $0.isConfigured }
         let onlineConfigured = enabledConfigured.filter { providerStatuses[$0.id]?.isOnline != false }
         let usableProviders = !onlineConfigured.isEmpty
             ? onlineConfigured
-            : (!enabledConfigured.isEmpty ? enabledConfigured : providers.filter { $0.isConfigured && $0.kind != .antigravityCLI })
-        let fallbackBaseProviders = usableProviders.isEmpty ? providers.filter { $0.kind != .antigravityCLI } : usableProviders
+            : (!enabledConfigured.isEmpty ? enabledConfigured : providers.filter { $0.isConfigured })
+        let fallbackBaseProviders = usableProviders.isEmpty ? providers : usableProviders
 
         var pool: [(provider: APIProviderConfig, model: String)] = []
         for p in fallbackBaseProviders {
@@ -373,8 +372,8 @@ enum ModelRouter: Sendable {
             let list = candidates.isEmpty ? [p.defaultModel].filter { !$0.isEmpty } : candidates
             for m in list { pool.append((p, m)) }
         }
-        if pool.isEmpty, let firstP = providers.first(where: { $0.kind != .antigravityCLI }) ?? providers.first {
-            let m = firstP.defaultModel.isEmpty ? "deepseek-v4.1-flash" : firstP.defaultModel
+        if pool.isEmpty, let firstP = providers.first {
+            let m = firstP.defaultModel.isEmpty ? "gemini-4-hydrogen-xhigh" : firstP.defaultModel
             pool.append((firstP, m))
         }
 
@@ -441,7 +440,7 @@ enum ModelRouter: Sendable {
             }
         }
 
-        if p.kind == .evren { score += 8 }
+        if p.kind == .evren || p.kind == .antigravityCLI { score += 8 }
         else if p.kind == .groq { score += 6 }
         else if lowerM.contains(":free") || lowerM.contains("/free") { score += 8 }
         if lowerM == "auto" || lowerM.hasSuffix("/auto") || lowerM == "openrouter/free" || lowerM == "kilo-auto/free" { score -= 10 }

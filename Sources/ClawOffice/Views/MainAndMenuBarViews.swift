@@ -241,8 +241,8 @@ struct AddAgentSheet: View {
     private let palette = ["#38BDF8", "#A855F7", "#10B981", "#F59E0B", "#EC4899", "#6366F1", "#14B8A6", "#EF4444"]
 
     private var selectableProviders: [APIProviderConfig] {
-        let active = engine.providers.filter { $0.kind != .antigravityCLI && $0.isEnabled }
-        return active.isEmpty ? engine.providers.filter { $0.kind != .antigravityCLI } : active
+        let active = engine.providers.filter { $0.isEnabled }
+        return active.isEmpty ? engine.providers : active
     }
 
     private var currentProvider: APIProviderConfig? {

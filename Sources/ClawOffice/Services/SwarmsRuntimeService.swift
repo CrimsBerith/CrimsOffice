@@ -393,7 +393,7 @@ enum SwarmsRuntimeService {
             modelMetrics[ModelRouteKey(providerId: provId, modelId: modelId)]?.inFlightCount ?? 0
         }
 
-        let enabledConfigured = providers.filter { $0.isEnabled && $0.isConfigured && $0.kind != .antigravityCLI }
+        let enabledConfigured = providers.filter { $0.isEnabled && $0.isConfigured }
         let orderedProviders = enabledConfigured.sorted { lhs, rhs in
             let lOnline = providerStatuses[lhs.id]?.isOnline != false && !isProviderCooled(lhs.id)
             let rOnline = providerStatuses[rhs.id]?.isOnline != false && !isProviderCooled(rhs.id)
@@ -410,11 +410,11 @@ enum SwarmsRuntimeService {
         payloads.reserveCapacity(agents.count)
 
         for agent in agents {
-            let assigned = providers.first(where: { $0.id == agent.providerId && $0.isEnabled && $0.isConfigured && $0.kind != .antigravityCLI })
+            let assigned = providers.first(where: { $0.id == agent.providerId && $0.isEnabled && $0.isConfigured })
             let assignedHealthy = assigned.map { providerStatuses[$0.id]?.isOnline != false && !isProviderCooled($0.id) } ?? false
             let candidatePrimaryModel = agent.modelId.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            // Promote a healthy online provider if the agent's assigned provider is offline, cooled, EVREN-saturated in this batch, or unsupported
+            // Promote a healthy online provider if the agent's assigned provider is offline, cooled, or unsupported
             var primary: APIProviderConfig
             if let assigned, assignedHealthy || orderedProviders.isEmpty {
                 if candidatePrimaryModel.isEmpty || providerSupportsModel(assigned, modelId: candidatePrimaryModel) {
@@ -427,11 +427,11 @@ enum SwarmsRuntimeService {
             } else if let best = orderedProviders.first(where: { assignedProvidersInBatch[$0.id, default: 0] < 2 }) ?? orderedProviders.first {
                 primary = best
             } else {
-                primary = assigned ?? providers.first(where: { $0.kind != .antigravityCLI }) ?? APIProviderConfig.defaultProviders().first(where: { $0.kind == .evren }) ?? APIProviderConfig(name: "EVREN (SAYZEK)", kind: .evren, baseURL: "https://evren-llmapi.ssyz.org.tr/v1")
+                primary = assigned ?? providers.first ?? APIProviderConfig.defaultProviders().first(where: { $0.kind == .evren }) ?? APIProviderConfig(name: "EVREN (SAYZEK)", kind: .evren, baseURL: "https://evren-llmapi.ssyz.org.tr/v1")
             }
 
-            // Avoid stacking >= 3 simultaneous swarm agents on EVREN when another healthy non-cooled provider has capacity
-            if primary.kind == .evren,
+            // Avoid stacking >= 2/3 simultaneous swarm agents on EVREN or Antigravity CLI when another healthy provider has capacity
+            if (primary.kind == .evren || primary.kind == .antigravityCLI),
                assignedProvidersInBatch[primary.id, default: 0] >= 2,
                let altProvider = orderedProviders.first(where: {
                    $0.id != primary.id
