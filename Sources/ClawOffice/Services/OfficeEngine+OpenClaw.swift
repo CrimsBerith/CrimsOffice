@@ -141,23 +141,40 @@ extension OfficeEngine {
         cliStatus.openClawGatewayOnline = snap.gatewayOnline
 
         if snap.gatewayOnline && !snap.webSocketConnected {
+            openClawGatewaySnap.webSocketConnected = true
             OpenClawGatewayService.shared.connectWebSocket(port: snap.gatewayPort) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.openClawGatewaySnap.webSocketConnected = true
-                    let scanned = await Task.detached(priority: .utility) {
-                        OpenClawGatewayService.scanSessionSummaries(limit: 30)
-                    }.value
-                    self.openClawSessions = scanned
+                    self.scheduleCoalescedOpenClawSessionScan()
                 }
             }
         } else if !snap.gatewayOnline {
+            OpenClawGatewayService.shared.disconnectWebSocket()
             openClawGatewaySnap.webSocketConnected = false
         }
         let initialSessions = await Task.detached(priority: .utility) {
             OpenClawGatewayService.scanSessionSummaries(limit: 30)
         }.value
         openClawSessions = initialSessions
+    }
+
+    private func scheduleCoalescedOpenClawSessionScan() {
+        let now = Date()
+        if let last = lastOpenClawSessionScanAt, now.timeIntervalSince(last) < 2.5 {
+            return
+        }
+        lastOpenClawSessionScanAt = now
+        openClawSessionScanTask?.cancel()
+        openClawSessionScanTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let scanned = await Task.detached(priority: .utility) {
+                OpenClawGatewayService.scanSessionSummaries(limit: 30)
+            }.value
+            guard !Task.isCancelled else { return }
+            self.openClawSessions = scanned
+        }
     }
 
     func runOpenClawGatewayAction(_ action: String) async -> (Bool, String) {
@@ -206,13 +223,30 @@ extension OfficeEngine {
     }
 
     func tickDueCronJobs(now: Date = Date()) {
+        var dispatchedAgentIds: Set<UUID> = []
         for idx in cronJobs.indices where cronJobs[idx].isEnabled {
             let intervalSec = TimeInterval(max(1, cronJobs[idx].intervalMinutes) * 60)
             let anchor = cronJobs[idx].lastRunAt ?? cronJobs[idx].createdAt
             if now.timeIntervalSince(anchor) >= intervalSec {
-                runCronJobNow(id: cronJobs[idx].id, triggeredByScheduler: true)
+                let targetName = cronJobs[idx].targetAgentName
+                let target = agents.first(where: { $0.name.lowercased() == targetName.lowercased() }) ?? agents.first
+                if let target, dispatchedAgentIds.contains(target.id) {
+                    logDeferredCronOnce(job: cronJobs[idx], agentName: target.name, now: now)
+                    continue
+                }
+                if runCronJobNow(id: cronJobs[idx].id, triggeredByScheduler: true), let target {
+                    dispatchedAgentIds.insert(target.id)
+                }
             }
         }
+    }
+
+    private func logDeferredCronOnce(job: OfficeCronJob, agentName: String, now: Date) {
+        if let lastLog = deferredCronLogTimes[job.id], now.timeIntervalSince(lastLog) < 120 {
+            return
+        }
+        deferredCronLogTimes[job.id] = now
+        log(.info, source: "Cron", "⏳ '\(job.name)' ertelendi: \(agentName) aktif görevde.")
     }
 
     func addCronJob(name: String, prompt: String, targetAgentName: String, intervalMinutes: Int) {
@@ -241,20 +275,27 @@ extension OfficeEngine {
         saveConfig()
     }
 
-    func runCronJobNow(id: UUID, triggeredByScheduler: Bool = false) {
-        guard let idx = cronJobs.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func runCronJobNow(id: UUID, triggeredByScheduler: Bool = false) -> Bool {
+        guard let idx = cronJobs.firstIndex(where: { $0.id == id }) else { return false }
         let targetName = cronJobs[idx].targetAgentName
         let agent = agents.first(where: { $0.name.lowercased() == targetName.lowercased() }) ?? agents.first
-        guard let target = agent else { return }
-        if triggeredByScheduler && target.status.isBusy {
-            log(.info, source: "Cron", "⏳ '\(cronJobs[idx].name)' ertelendi: \(target.name) aktif görevde.")
-            return
+        guard let target = agent else { return false }
+        if target.status.isBusy || hasActiveTask(for: target.id) {
+            if triggeredByScheduler {
+                logDeferredCronOnce(job: cronJobs[idx], agentName: target.name, now: Date())
+            } else {
+                log(.warning, source: "Cron", "⏳ '\(cronJobs[idx].name)' bekletildi: \(target.name) şu an başka bir görev yürütüyor.")
+            }
+            return false
         }
+        deferredCronLogTimes.removeValue(forKey: id)
         cronJobs[idx].lastRunAt = Date()
         cronJobs[idx].lastStatus = "Çalıştırıldı (\(Date().formatted(date: .omitted, time: .shortened)))"
         saveConfig()
         log(.info, source: "Cron", "⏰ '\(cronJobs[idx].name)' → \(target.name)")
         sendMessage(to: target.id, text: "[ZAMANLANMIŞ CRON GÖREVİ: \(cronJobs[idx].name)]\n\(cronJobs[idx].prompt)")
+        return true
     }
 
     // MARK: - Telegram Notification Bridge & Security Audit

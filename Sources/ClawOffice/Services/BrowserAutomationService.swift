@@ -23,6 +23,10 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
     private(set) var webView: WKWebView
     private var navContinuation: CheckedContinuation<Result<Void, Error>, Never>?
     private var navTimeoutWorkItem: DispatchWorkItem?
+    private var activeNavToken: UUID?
+    private weak var activeNavigation: WKNavigation?
+    private var activeNavDidCommit: Bool = false
+    private var blockedByPolicyInActiveNav: Bool = false
     private var kvObservations: [NSKeyValueObservation] = []
 
     init(ephemeral: Bool = false) {
@@ -106,7 +110,29 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         }
         while host.hasSuffix(".") { host.removeLast() }
 
-        let ipv4Octets = resolveNumericIPv4Octets(host)
+        var ipv4Octets = resolveNumericIPv4Octets(host)
+        let hostWithoutZone = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
+        if let ipv6Bytes = parseIPv6Bytes(hostWithoutZone) {
+            let isIPv4Mapped = ipv6Bytes[0..<10].allSatisfy { $0 == 0 } && ipv6Bytes[10] == 0xFF && ipv6Bytes[11] == 0xFF
+            if isIPv4Mapped {
+                ipv4Octets = (Int(ipv6Bytes[12]), Int(ipv6Bytes[13]), Int(ipv6Bytes[14]), Int(ipv6Bytes[15]))
+            }
+            // fe80::/10 link-local & AWS IPv6 IMDS fd00:ec2::254 always blocked
+            let isLinkLocalV6 = ipv6Bytes[0] == 0xFE && (ipv6Bytes[1] & 0xC0) == 0x80
+            let isAwsImdsV6 = ipv6Bytes[0] == 0xFD && ipv6Bytes[1] == 0x00 && ipv6Bytes[2] == 0x0E && ipv6Bytes[3] == 0xC2
+                && ipv6Bytes[4..<14].allSatisfy { $0 == 0 } && ipv6Bytes[14] == 0x02 && ipv6Bytes[15] == 0x54
+            if isLinkLocalV6 || isAwsImdsV6 {
+                return (false, "Güvenlik politikası: Bulut metadata / link-local IPv6 adresine tarayıcı erişimi engellendi.")
+            }
+            if !allowLocalNetwork {
+                let isUnspecifiedV6 = ipv6Bytes.allSatisfy { $0 == 0 }
+                let isLoopbackV6 = ipv6Bytes[0..<15].allSatisfy { $0 == 0 } && ipv6Bytes[15] == 1
+                let isULAV6 = (ipv6Bytes[0] & 0xFE) == 0xFC
+                if isUnspecifiedV6 || isLoopbackV6 || isULAV6 {
+                    return (false, "Güvenlik ayarı: Yerel ağ/localhost IPv6 tarayıcı erişimi kapalı (\(host)).")
+                }
+            }
+        }
         if let oct = ipv4Octets {
             // Link-local 169.254.0.0/16 (cloud metadata) always blocked regardless of allowLocalNetwork
             if oct.0 == 169 && oct.1 == 254 {
@@ -125,6 +151,12 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
             }
         }
         return (true, nil)
+    }
+
+    nonisolated private static func parseIPv6Bytes(_ rawHost: String) -> [UInt8]? {
+        var addr6 = in6_addr()
+        guard inet_pton(AF_INET6, rawHost, &addr6) == 1 else { return nil }
+        return withUnsafeBytes(of: addr6) { Array($0) }
     }
 
     nonisolated private static func resolveNumericIPv4Octets(_ rawHost: String) -> (Int, Int, Int, Int)? {
@@ -220,6 +252,7 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
 
         navigationError = nil
         pendingHumanHandoffReason = nil
+        let previousCommittedURL = webView.url?.absoluteString ?? currentURLString
         currentURLString = url.absoluteString
         appendLog("🌐 [\(agentName)] Açılıyor: \(url.absoluteString)")
 
@@ -239,13 +272,21 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
             lastSnapshotSummary = snap
             return (true, snap)
         case .failure(let err):
-            let snap = await buildDOMSnapshot(maxTextChars: 1200)
-            if !snap.isEmpty && (webView.title?.isEmpty == false) {
-                lastSnapshotSummary = snap
-                return (true, "[Kısmi Yükleme Uyarısı: \(err.localizedDescription)]\n\n\(snap)")
+            let didCommitTarget = activeNavDidCommit && !blockedByPolicyInActiveNav
+                && (webView.url?.host?.lowercased() == url.host?.lowercased())
+            if didCommitTarget {
+                let snap = await buildDOMSnapshot(maxTextChars: 1200)
+                if !snap.isEmpty && (webView.title?.isEmpty == false) {
+                    lastSnapshotSummary = snap
+                    return (true, "[Kısmi Yükleme Uyarısı: \(err.localizedDescription)]\n\n\(snap)")
+                }
             }
-            navigationError = err.localizedDescription
-            return (false, "Sayfa yüklenemedi (\(url.absoluteString)): \(err.localizedDescription)")
+            currentURLString = webView.url?.absoluteString ?? previousCommittedURL
+            if !blockedByPolicyInActiveNav || (navigationError?.isEmpty ?? true) {
+                navigationError = err.localizedDescription
+            }
+            let finalReason = navigationError ?? err.localizedDescription
+            return (false, "Sayfa yüklenemedi (\(url.absoluteString)): \(finalReason)")
         }
     }
 
@@ -681,34 +722,47 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
 
     // MARK: - Navigation Continuation & Delegates
 
-    private func performNavigation(timeoutSeconds: TimeInterval, trigger: @escaping () -> Void) async -> Result<Void, Error> {
-        finishPendingNavigation(with: .failure(CancellationError()))
+    private func performNavigation(timeoutSeconds: TimeInterval, trigger: @escaping () -> WKNavigation?) async -> Result<Void, Error> {
+        finishPendingNavigation(token: nil, with: .failure(CancellationError()))
         if Task.isCancelled { return .failure(CancellationError()) }
+        let token = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
+                self.activeNavToken = token
+                self.activeNavDidCommit = false
+                self.blockedByPolicyInActiveNav = false
                 self.navContinuation = cont
                 let work = DispatchWorkItem { [weak self] in
-                    self?.finishPendingNavigation(with: .failure(NSError(
-                        domain: "BrowserAutomation",
-                        code: NSURLErrorTimedOut,
-                        userInfo: [NSLocalizedDescriptionKey: "Sayfa yükleme zaman aşımı (\(Int(timeoutSeconds)) sn)."]
-                    )))
+                    self?.finishPendingNavigation(
+                        token: token,
+                        with: .failure(NSError(
+                            domain: "BrowserAutomation",
+                            code: NSURLErrorTimedOut,
+                            userInfo: [NSLocalizedDescriptionKey: "Sayfa yükleme zaman aşımı (\(Int(timeoutSeconds)) sn)."]
+                        ))
+                    )
                 }
                 self.navTimeoutWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
-                trigger()
+                self.activeNavigation = trigger()
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.webView.stopLoading()
-                self?.finishPendingNavigation(with: .failure(CancellationError()))
+                guard let self, self.activeNavToken == token else { return }
+                self.webView.stopLoading()
+                self.finishPendingNavigation(token: token, with: .failure(CancellationError()))
             }
         }
     }
 
-    private func finishPendingNavigation(with result: Result<Void, Error>) {
+    private func finishPendingNavigation(token: UUID? = nil, with result: Result<Void, Error>) {
+        if let token, activeNavToken != token {
+            return
+        }
         navTimeoutWorkItem?.cancel()
         navTimeoutWorkItem = nil
+        activeNavToken = nil
+        activeNavigation = nil
         if let cont = navContinuation {
             navContinuation = nil
             cont.resume(returning: result)
@@ -729,25 +783,39 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         if check.allowed {
             decisionHandler(.allow)
         } else {
+            self.blockedByPolicyInActiveNav = true
             self.navigationError = check.reason
             self.appendLog("⛔️ Navigasyon engellendi: \(url.absoluteString)")
             decisionHandler(.cancel)
         }
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        if activeNavigation == nil || navigation === activeNavigation {
+            activeNavDidCommit = true
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
-        self.finishPendingNavigation(with: .success(()))
+        if activeNavigation == nil || navigation === activeNavigation {
+            self.finishPendingNavigation(token: self.activeNavToken, with: .success(()))
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView else { return }
-        self.finishPendingNavigation(with: .failure(error))
+        if activeNavigation == nil || navigation === activeNavigation {
+            self.finishPendingNavigation(token: self.activeNavToken, with: .failure(error))
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView else { return }
-        self.finishPendingNavigation(with: .failure(error))
+        if activeNavigation == nil || navigation === activeNavigation {
+            self.finishPendingNavigation(token: self.activeNavToken, with: .failure(error))
+        }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

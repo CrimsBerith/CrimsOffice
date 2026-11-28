@@ -9,7 +9,6 @@ struct OfficeFloorView: View {
     @State private var showDialogueFeed = true
     @State private var dialogueExpanded = true
     @State private var pendingSystemAction: PendingSystemAction? = nil
-    @State private var isRebuilding = false
     @State private var showWorkspacePopover = false
     @State private var showEditsPopover = false
     @State private var selectedEditForDiffId: UUID? = nil
@@ -140,7 +139,7 @@ struct OfficeFloorView: View {
                     } label: {
                         Label("Yeniden Başlat (Restart)", systemImage: "arrow.clockwise")
                     }
-                    .disabled(isRebuilding || engine.isRunningPipeline)
+                    .disabled(engine.isSelfRebuilding || engine.isRunningPipeline)
 
                     Divider()
                     Button {
@@ -179,11 +178,9 @@ struct OfficeFloorView: View {
         ) {
             if pendingSystemAction == .selfRebuild {
                 Button("Derle ve Yeniden Başlat", role: .destructive) {
-                    guard !isRebuilding else { return }
-                    isRebuilding = true
+                    guard !engine.isSelfRebuilding else { return }
                     Task { @MainActor in
                         _ = await engine.selfRebuildAndRestart(reason: "Araç çubuğundan onaylandı")
-                        isRebuilding = false
                     }
                 }
             } else if pendingSystemAction == .restartApp {
@@ -1158,7 +1155,7 @@ struct OfficeFloorView: View {
         HStack(spacing: 10) {
                     if let a = engine.selectedAgent {
                         Menu {
-                            Section("Aktif LEGO Ajanını Seç") {
+                            Section("Aktif Ajanı Seç") {
                                 ForEach(engine.agents) { ag in
                                     Button {
                                         engine.selectedAgentId = ag.id
@@ -1570,12 +1567,13 @@ private struct IsometricGlassDeskView: View {
             }
             ctx.fill(Path(ellipseIn: CGRect(x: cx - 13, y: cy - 36, width: 3.5, height: 3.5)), with: .color(working ? accent : .green))
 
-            // 6) Mini LEGO Brick Accent Stack + Saksı Bitkisi + Klavye
-            let brickRect = CGRect(x: cx + 24, y: cy - 9, width: 10, height: 6)
-            ctx.fill(Path(roundedRect: brickRect, cornerRadius: 1.5), with: .color(accent.opacity(0.90)))
-            ctx.stroke(Path(roundedRect: brickRect, cornerRadius: 1.5), with: .color(Color(hex: "#0F172A")), lineWidth: 0.9)
-            ctx.fill(Path(roundedRect: CGRect(x: cx + 25.5, y: cy - 11, width: 2.8, height: 2.2), cornerRadius: 0.7), with: .color(accent))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + 29.8, y: cy - 11, width: 2.8, height: 2.2), cornerRadius: 0.7), with: .color(accent))
+            // 6) Yuvarlak Stüdyo Kupa + Saksı Bitkisi + Klavye
+            let saucerRect = CGRect(x: cx + 23, y: cy - 8, width: 11, height: 6)
+            ctx.fill(Path(ellipseIn: saucerRect), with: .color(accent.opacity(0.35)))
+            ctx.stroke(Path(ellipseIn: saucerRect), with: .color(Color.white.opacity(0.45)), lineWidth: 0.7)
+            let cupRect = CGRect(x: cx + 25.5, y: cy - 11, width: 6, height: 6)
+            ctx.fill(Path(ellipseIn: cupRect), with: .color(accent.opacity(0.92)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx + 26.5, y: cy - 10, width: 4, height: 3)), with: .color(Color(hex: "#451A03")))
 
             let pot = CGRect(x: cx - 40, y: cy - 12, width: 8, height: 7)
             ctx.fill(Path(roundedRect: pot, cornerRadius: 2), with: .color(Color(hex: "#CBD5E1")))

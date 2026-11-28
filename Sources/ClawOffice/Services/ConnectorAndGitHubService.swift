@@ -20,6 +20,10 @@ enum ConnectorAndGitHubService {
 
     // MARK: - GitHub Repository & Skill Search
 
+    private static func stripDotGitSuffix(_ raw: String) -> String {
+        raw.lowercased().hasSuffix(".git") ? String(raw.dropLast(4)) : raw
+    }
+
     static func parseOwnerRepo(from raw: String) -> (owner: String, repo: String, subpath: String?, branch: String?)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -34,14 +38,14 @@ enum ConnectorAndGitHubService {
             if host == "raw.githubusercontent.com" {
                 guard parts.count >= 4 else { return nil }
                 let owner = parts[0]
-                let repo = parts[1].replacingOccurrences(of: ".git", with: "")
+                let repo = stripDotGitSuffix(parts[1])
                 let branch = parts[2]
                 let sub = parts.dropFirst(3).joined(separator: "/")
                 return (owner, repo, sub, branch)
             }
             guard parts.count >= 2 else { return nil }
             let owner = parts[0]
-            let repo = parts[1].replacingOccurrences(of: ".git", with: "")
+            let repo = stripDotGitSuffix(parts[1])
             parts.removeFirst(2)
             if parts.count >= 2 && (parts[0] == "blob" || parts[0] == "tree") {
                 let branch = parts[1]
@@ -51,7 +55,7 @@ enum ConnectorAndGitHubService {
             return (owner, repo, nil, nil)
         }
 
-        let cleaned = trimmed.replacingOccurrences(of: ".git", with: "")
+        let cleaned = stripDotGitSuffix(trimmed)
         let parts = cleaned.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard parts.count >= 2 else { return nil }
         let owner = parts[0]
@@ -367,7 +371,7 @@ enum ConnectorAndGitHubService {
         // If still not found, check `skills/` directory listing for first subdirectory with SKILL.md
         if fetchedContent == nil,
            let skillsDirURL = URL(string: "https://api.github.com/repos/\(repoSlug)/contents/skills?ref=\(percentEncoded(branch))"),
-           let skillsData = try? await fetchGitHubDataPreferringGH(apiPath: "repos/\(repoSlug)/contents/skills", fallbackURL: skillsDirURL),
+           let skillsData = try? await fetchGitHubDataPreferringGH(apiPath: "repos/\(repoSlug)/contents/skills?ref=\(percentEncoded(branch))", fallbackURL: skillsDirURL),
            let items = try? JSONSerialization.jsonObject(with: skillsData) as? [[String: Any]] {
             for item in items.prefix(6) {
                 if (item["type"] as? String) == "dir", let dirName = item["name"] as? String {
@@ -400,31 +404,19 @@ enum ConnectorAndGitHubService {
             return (false, "⛔️ Güvenlik engeli: İndirilen skill yüksek riskli kalıplar içerdiği için kurulmadı (\(audit.findings.joined(separator: "; "))).", nil)
         }
 
-        var name = defaultSlug
-        var desc = "GitHub'dan içe aktarılan OpenClaw skill'i (\(sourceURL))"
-        var body = rawMarkdown
-        if let parsed = OpenClawWorkspaceService.splitYAMLFrontmatter(rawMarkdown) {
-            body = parsed.body
-            for line in parsed.frontmatter.components(separatedBy: .newlines) {
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.hasPrefix("name:") {
-                    name = t.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-                } else if t.hasPrefix("description:") {
-                    desc = t.dropFirst(12).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-                }
-            }
-        }
-        let bodyWithSource = "<!-- source: \(sourceURL) -->\n\n" + body
+        let parsedMeta = OpenClawWorkspaceService.parseSkillMarkdown(slug: defaultSlug, raw: rawMarkdown, path: sourceURL)
+        let bodyWithSource = "<!-- source: \(sourceURL) -->\n\n" + parsedMeta.body
         do {
             let savedPath = try OpenClawWorkspaceService.saveEvolvedSkill(
                 slug: defaultSlug,
-                name: name,
-                description: desc,
+                name: parsedMeta.name,
+                description: parsedMeta.description,
                 body: bodyWithSource,
-                openClawHome: openClawHome
+                openClawHome: openClawHome,
+                triggers: parsedMeta.triggers
             )
             let warnNote = audit.level == "DİKKAT" ? "\n⚠️ Güvenlik Notu: \(audit.findings.joined(separator: "; "))" : ""
-            return (true, "✅ GitHub skill'i kuruldu ve etkinleştirildi: `\(name)` → \(savedPath)\(warnNote)", savedPath)
+            return (true, "✅ GitHub skill'i kuruldu ve etkinleştirildi: `\(parsedMeta.name)` → \(savedPath)\(warnNote)", savedPath)
         } catch {
             return (false, "Skill diske yazılamadı: \(error.localizedDescription)", nil)
         }
@@ -529,38 +521,61 @@ enum ConnectorAndGitHubService {
         argumentsJSON: String = "",
         workspacePath: String
     ) async -> (succeeded: Bool, output: String) {
+        let res = await executeConnectorActionDetailed(
+            connector: connector,
+            action: action,
+            argumentsJSON: argumentsJSON,
+            workspacePath: workspacePath,
+            clipOutput: true
+        )
+        return (res.succeeded, res.output)
+    }
+
+    static func executeConnectorActionDetailed(
+        connector: ServiceConnector,
+        action: String,
+        argumentsJSON: String = "",
+        workspacePath: String,
+        clipOutput: Bool = true
+    ) async -> (succeeded: Bool, output: String, parsedTools: [ConnectorToolSpec]) {
         let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines)
         guard connector.isEnabled else {
-            return (false, "Connector devre dışı: \(connector.name). Connectorlar sekmesinden etkinleştirin.")
+            return (false, "Connector devre dışı: \(connector.name). Connectorlar sekmesinden etkinleştirin.", [])
         }
 
         switch connector.transport {
         case .restAPI:
-            return await executeRESTConnector(connector: connector, action: cleanAction, jsonBody: argumentsJSON)
+            let r = await executeRESTConnector(connector: connector, action: cleanAction, jsonBody: argumentsJSON)
+            return (r.succeeded, r.output, [])
         case .mcpHTTP:
-            return await executeMCPHTTP(connector: connector, action: cleanAction, argumentsJSON: argumentsJSON)
+            return await executeMCPHTTP(connector: connector, action: cleanAction, argumentsJSON: argumentsJSON, clipOutput: clipOutput)
         case .mcpStdio:
-            return await executeMCPStdio(connector: connector, action: cleanAction, argumentsJSON: argumentsJSON, workspacePath: workspacePath)
+            return await executeMCPStdio(connector: connector, action: cleanAction, argumentsJSON: argumentsJSON, workspacePath: workspacePath, clipOutput: clipOutput)
         case .cliBridge:
             let baseCmd = connector.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !baseCmd.isEmpty else {
-                return (false, "CLI köprüsü komutu tanımlı değil.")
+                return (false, "CLI köprüsü komutu tanımlı değil.", [])
             }
             let full = cleanAction.isEmpty ? baseCmd : "\(baseCmd) \(cleanAction)"
             let res = await PowerShellTools.runCommand(full, workspacePath: workspacePath, wrapWithRTK: false, timeoutSeconds: 45)
-            return (res.succeeded, res.output)
+            return (res.succeeded, res.output, [])
         case .browserFlow:
-            return (false, "'\(connector.name)' tarayıcı tabanlı bir akıştır; doğrudan `\(connector.endpointOrCommand)` üzerinden açılabilir.")
+            return (false, "'\(connector.name)' tarayıcı tabanlı bir akıştır; doğrudan `\(connector.endpointOrCommand)` üzerinden açılabilir.", [])
         }
     }
 
     static func probeConnector(_ connector: ServiceConnector, workspacePath: String) async -> (ready: Bool, tools: [ConnectorToolSpec], message: String) {
         switch connector.transport {
         case .mcpHTTP, .mcpStdio:
-            let res = await executeConnectorAction(connector: connector, action: "tools/list", argumentsJSON: "{}", workspacePath: workspacePath)
+            let res = await executeConnectorActionDetailed(
+                connector: connector,
+                action: "tools/list",
+                argumentsJSON: "{}",
+                workspacePath: workspacePath,
+                clipOutput: true
+            )
             if res.succeeded {
-                let tools = parseMCPToolsList(from: res.output)
-                let finalTools = tools.isEmpty ? connector.discoveredTools : tools
+                let finalTools = res.parsedTools.isEmpty ? connector.discoveredTools : res.parsedTools
                 return (true, finalTools, "MCP bağlantısı doğrulandı (\(finalTools.count) araç)")
             }
             return (false, connector.discoveredTools, res.output)
@@ -620,9 +635,11 @@ enum ConnectorAndGitHubService {
         guard safety.allowed else {
             return (false, safety.reason ?? "Güvenlik engeli.")
         }
-        // Prevent sending a connector's secret token to a completely unrelated host via full URL override.
-        if let baseHost = URL(string: baseStr)?.host?.lowercased(),
-           let targetHost = targetURL.host?.lowercased(),
+        // Fail closed if base endpoint has no valid host; never leak connector secret to an arbitrary URL override.
+        guard let baseHost = URL(string: baseStr)?.host?.lowercased(), !baseHost.isEmpty else {
+            return (false, "Güvenlik engeli: '\(connector.name)' temel endpoint adresi geçerli bir alan adı içermiyor.")
+        }
+        if let targetHost = targetURL.host?.lowercased(),
            baseHost != targetHost && !targetHost.hasSuffix("." + baseHost) {
             return (false, "Güvenlik engeli: '\(connector.name)' anahtarı yalnızca `\(baseHost)` alan adına gönderilebilir (hedef: `\(targetHost)`).")
         }
@@ -631,21 +648,7 @@ enum ConnectorAndGitHubService {
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("ClawOffice/4.0", forHTTPHeaderField: "User-Agent")
-
-        let key = connector.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !key.isEmpty {
-            switch connector.authType {
-            case .bearerToken:
-                req.setValue("Bearer \(key)", forHTTPHeaderField: connector.authHeaderName.isEmpty ? "Authorization" : connector.authHeaderName)
-            case .apiKeyHeader:
-                req.setValue(key, forHTTPHeaderField: connector.authHeaderName.isEmpty ? "X-API-Key" : connector.authHeaderName)
-            case .basicAuth:
-                let encoded = Data(key.utf8).base64EncodedString()
-                req.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
-            case .none, .oauthBrowser, .envVar:
-                break
-            }
-        }
+        applyConnectorAuthHeaders(connector: connector, to: &req)
 
         let trimmedBody = jsonBody.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedBody.isEmpty && method != "GET" && method != "HEAD" {
@@ -665,17 +668,34 @@ enum ConnectorAndGitHubService {
         }
     }
 
+    private static func applyConnectorAuthHeaders(connector: ServiceConnector, to req: inout URLRequest) {
+        let key = connector.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        switch connector.authType {
+        case .bearerToken:
+            req.setValue("Bearer \(key)", forHTTPHeaderField: connector.authHeaderName.isEmpty ? "Authorization" : connector.authHeaderName)
+        case .apiKeyHeader:
+            req.setValue(key, forHTTPHeaderField: connector.authHeaderName.isEmpty ? "X-API-Key" : connector.authHeaderName)
+        case .basicAuth:
+            let encoded = Data(key.utf8).base64EncodedString()
+            req.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
+        case .none, .oauthBrowser, .envVar:
+            break
+        }
+    }
+
     private static func executeMCPHTTP(
         connector: ServiceConnector,
         action: String,
-        argumentsJSON: String
-    ) async -> (succeeded: Bool, output: String) {
+        argumentsJSON: String,
+        clipOutput: Bool = true
+    ) async -> (succeeded: Bool, output: String, parsedTools: [ConnectorToolSpec]) {
         guard let url = URL(string: connector.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            return (false, "Geçersiz MCP HTTP adresi: \(connector.endpointOrCommand)")
+            return (false, "Geçersiz MCP HTTP adresi: \(connector.endpointOrCommand)", [])
         }
         let safety = BrowserAutomationService.validateBrowserURL(url, allowLocalNetwork: true)
         guard safety.allowed else {
-            return (false, safety.reason ?? "MCP URL güvenlik engeli.")
+            return (false, safety.reason ?? "MCP URL güvenlik engeli.", [])
         }
 
         func sendRPC(method: String, params: Any, id: Int?, sessionId: String?) async throws -> (status: Int, body: String, nextSession: String?) {
@@ -689,12 +709,9 @@ enum ConnectorAndGitHubService {
             if let sessionId, !sessionId.isEmpty {
                 req.setValue(sessionId, forHTTPHeaderField: "Mcp-Session-Id")
             }
-            let token = connector.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !token.isEmpty {
-                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
+            applyConnectorAuthHeaders(connector: connector, to: &req)
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await noRedirectSession.data(for: req)
             let http = resp as? HTTPURLResponse
             let status = http?.statusCode ?? 0
             let sid = http?.value(forHTTPHeaderField: "Mcp-Session-Id") ?? sessionId
@@ -711,10 +728,10 @@ enum ConnectorAndGitHubService {
             ]
             let initRes = try await sendRPC(method: "initialize", params: initParams, id: 1, sessionId: nil)
             if initRes.status == 401 || initRes.status == 403 {
-                return (false, "🔐 MCP sunucusu kimlik doğrulaması istedi (HTTP \(initRes.status)). Connector ayarlarına API Token girin.")
+                return (false, "🔐 MCP sunucusu kimlik doğrulaması istedi (HTTP \(initRes.status)). Connector ayarlarına API Token girin.", [])
             }
             guard (200...299).contains(initRes.status) else {
-                return (false, "MCP initialize başarısız (HTTP \(initRes.status)): \(initRes.body)")
+                return (false, "MCP initialize başarısız (HTTP \(initRes.status)): \(initRes.body)", [])
             }
             let sid = initRes.nextSession
             _ = try? await sendRPC(method: "notifications/initialized", params: [:], id: nil, sessionId: sid)
@@ -727,11 +744,12 @@ enum ConnectorAndGitHubService {
                 let parsedArgs = parseJSONDict(argumentsJSON) ?? [:]
                 res = try await sendRPC(method: "tools/call", params: ["name": action, "arguments": parsedArgs], id: 2, sessionId: sid)
             }
-            let clipped = res.body.count > 10000 ? String(res.body.prefix(10000)) + "\n... [kısaltıldı]" : res.body
             let ok = (200...299).contains(res.status) && !hasJSONRPCError(res.body)
-            return (ok, "[\(connector.name) · MCP HTTP \(res.status)]\n\(clipped)")
+            let tools = (ok && isToolsList) ? parseMCPToolsList(from: res.body) : []
+            let bodyOut = (clipOutput && res.body.count > 10000) ? String(res.body.prefix(10000)) + "\n... [kısaltıldı]" : res.body
+            return (ok, "[\(connector.name) · MCP HTTP \(res.status)]\n\(bodyOut)", tools)
         } catch {
-            return (false, "MCP HTTP hatası: \(error.localizedDescription)")
+            return (false, "MCP HTTP hatası: \(error.localizedDescription)", [])
         }
     }
 
@@ -739,14 +757,15 @@ enum ConnectorAndGitHubService {
         connector: ServiceConnector,
         action: String,
         argumentsJSON: String,
-        workspacePath: String
-    ) async -> (succeeded: Bool, output: String) {
+        workspacePath: String,
+        clipOutput: Bool = true
+    ) async -> (succeeded: Bool, output: String, parsedTools: [ConnectorToolSpec]) {
         let cmdLine = connector.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmdLine.isEmpty else {
-            return (false, "MCP stdio komutu boş.")
+            return (false, "MCP stdio komutu boş.", [])
         }
         if PowerShellTools.isBlockedShellCommand(cmdLine) {
-            return (false, "Güvenlik politikası gereği MCP stdio komutu engellendi.")
+            return (false, "Güvenlik politikası gereği MCP stdio komutu engellendi.", [])
         }
 
         let isToolsList = action.isEmpty || action.lowercased() == "tools/list" || action.lowercased() == "list"
@@ -774,7 +793,7 @@ enum ConnectorAndGitHubService {
               let s1 = String(data: d1, encoding: .utf8),
               let sNotif = String(data: dNotif, encoding: .utf8),
               let s2 = String(data: d2, encoding: .utf8) else {
-            return (false, "MCP JSON-RPC paketi serileştirilemedi.")
+            return (false, "MCP JSON-RPC paketi serileştirilemedi.", [])
         }
 
         let inputLines = s1 + "\n" + sNotif + "\n" + s2 + "\n"
@@ -796,11 +815,55 @@ enum ConnectorAndGitHubService {
         )
         let stdout = String(decoding: procRes.stdout, as: UTF8.self)
         let stderr = String(decoding: procRes.stderr, as: UTF8.self)
-        let lines = stdout.components(separatedBy: .newlines).filter { $0.contains("\"id\":2") || $0.contains("\"id\": 2") }
-        let body = lines.last ?? (stdout.isEmpty ? stderr : stdout)
-        let clipped = body.count > 10000 ? String(body.prefix(10000)) + "\n... [kısaltıldı]" : body
-        let ok = !clipped.isEmpty && !hasJSONRPCError(body) && (procRes.exitCode == 0 || !lines.isEmpty)
-        return (ok, "[\(connector.name) · MCP stdio]\n\(clipped)")
+        let matchedRPC = extractJSONRPCObject(from: stdout, targetId: 2)
+        let body = matchedRPC ?? (stdout.isEmpty ? stderr : stdout)
+        let ok = !body.isEmpty && !hasJSONRPCError(body) && (procRes.exitCode == 0 || matchedRPC != nil)
+        let tools = (ok && isToolsList) ? parseMCPToolsList(from: body) : []
+        let bodyOut = (clipOutput && body.count > 10000) ? String(body.prefix(10000)) + "\n... [kısaltıldı]" : body
+        return (ok, "[\(connector.name) · MCP stdio]\n\(bodyOut)", tools)
+    }
+
+    private static func extractJSONRPCObject(from stdout: String, targetId: Int) -> String? {
+        var matched: String? = nil
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var startIdx: String.Index? = nil
+
+        for idx in stdout.indices {
+            let ch = stdout[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+                continue
+            }
+            if ch == "\"" {
+                inString = true
+                continue
+            }
+            if ch == "{" {
+                if depth == 0 { startIdx = idx }
+                depth += 1
+            } else if ch == "}", depth > 0 {
+                depth -= 1
+                if depth == 0, let sIdx = startIdx {
+                    let candidate = String(stdout[sIdx...idx])
+                    startIdx = nil
+                    if let data = candidate.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let idNum = obj["id"] as? Int,
+                       idNum == targetId {
+                        matched = candidate
+                    }
+                }
+            }
+        }
+        return matched
     }
 
     static func parseMCPToolsList(from raw: String) -> [ConnectorToolSpec] {
@@ -837,7 +900,10 @@ enum ConnectorAndGitHubService {
                 p.executableURL = URL(fileURLWithPath: executablePath)
                 p.arguments = arguments
                 if let currentDirectory, !currentDirectory.isEmpty {
-                    p.currentDirectoryURL = URL(fileURLWithPath: currentDirectory)
+                    var isDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: currentDirectory, isDirectory: &isDir), isDir.boolValue {
+                        p.currentDirectoryURL = URL(fileURLWithPath: currentDirectory)
+                    }
                 }
                 var env = ProcessInfo.processInfo.environment
                 for k in env.keys where k.hasPrefix("CLAWOFFICE_") { env.removeValue(forKey: k) }

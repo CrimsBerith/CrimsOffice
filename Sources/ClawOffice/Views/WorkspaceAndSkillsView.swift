@@ -195,7 +195,7 @@ struct WorkspaceAndSkillsView: View {
                                         .buttonStyle(.borderless)
                                         .help("Skill içeriğini düzenle")
 
-                                        if sk.sourcePath != "Dahili" {
+                                        if isDeletableCustomSkill(sk) {
                                             Button(role: .destructive) {
                                                 pendingDeleteSkill = sk
                                             } label: {
@@ -246,9 +246,9 @@ struct WorkspaceAndSkillsView: View {
             Button("Kaydet ve Geç") {
                 if saveCurrentDoc(), let next = pendingDocSwitch {
                     selectedDoc = next
-                    pendingDocSwitch = nil
                     loadCurrentDoc()
                 }
+                pendingDocSwitch = nil
             }
             Button("Değişiklikleri At", role: .destructive) {
                 if let next = pendingDocSwitch {
@@ -360,6 +360,16 @@ struct WorkspaceAndSkillsView: View {
             }
         }
         .frame(minWidth: 540, minHeight: 440)
+    }
+
+    private func isDeletableCustomSkill(_ sk: AgentSkill) -> Bool {
+        guard sk.sourcePath != "Dahili" else { return false }
+        let skillDir = URL(fileURLWithPath: sk.sourcePath).standardizedFileURL.deletingLastPathComponent().path
+        let allowedRoots = [
+            URL(fileURLWithPath: engine.openClawHomePath).appendingPathComponent("skills").standardizedFileURL.path,
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".openclaw/skills").standardizedFileURL.path
+        ]
+        return allowedRoots.contains { skillDir.hasPrefix($0 + "/") }
     }
 
     private func switchToDoc(_ target: String) {

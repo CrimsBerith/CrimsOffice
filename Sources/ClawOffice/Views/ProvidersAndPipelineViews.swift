@@ -242,7 +242,11 @@ struct ProviderCard: View {
             }
 
             HStack {
-                Picker("Varsayılan Model", selection: $draft.defaultModel) {
+                let validDefault = pickerModels.contains(draft.defaultModel) ? draft.defaultModel : (pickerModels.first ?? "auto")
+                Picker("Varsayılan Model", selection: Binding(
+                    get: { validDefault },
+                    set: { draft.defaultModel = $0 }
+                )) {
                     ForEach(pickerModels, id: \.self) { m in Text(m).tag(m) }
                 }
                 .onChange(of: draft.defaultModel) { _, _ in isDirty = true }
@@ -318,11 +322,13 @@ struct ProviderCard: View {
         .padding(16)
         .liquidGlassCard(cornerRadius: 18, tint: tint)
         .onChange(of: provider) { _, u in
-            // Preserve unsaved user edits to credentials/URL while still applying server metadata updates.
+            // Preserve unsaved user edits to credentials/URL while applying server metadata & programmatic key/model updates.
             if isDirty {
                 draft.models = u.models
                 draft.evrenTermsAcceptedVersion = u.evrenTermsAcceptedVersion
                 draft.lastQuotaSummary = u.lastQuotaSummary
+                if !u.apiKey.isEmpty && draft.apiKey.isEmpty { draft.apiKey = u.apiKey }
+                if !u.defaultModel.isEmpty && draft.defaultModel.isEmpty { draft.defaultModel = u.defaultModel }
             } else {
                 draft = u
             }
@@ -448,7 +454,7 @@ struct MultiAgentTaskView: View {
                         }
                         .liquidGlassButton(prominent: false, tint: .teal)
                         .controlSize(.small)
-                        .disabled(engine.isCheckingSwarms)
+                        .disabled(engine.isCheckingSwarms || engine.isRunningPipeline)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -559,7 +565,7 @@ struct MultiAgentTaskView: View {
                     .liquidGlassCard(cornerRadius: 16, tint: .indigo)
 
                     HStack(spacing: 8) {
-                        Text("Katılımcı LEGO Ajanlar (\(selected.count)/\(engine.agents.count))")
+                        Text("Katılımcı Ajanlar (\(selected.count)/\(engine.agents.count))")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()

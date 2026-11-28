@@ -454,8 +454,16 @@ final class OfficeEngine: ObservableObject {
     private var lastGraphifyIndexedAt: [String: Date] = [:]
     @Published private(set) var modelMetrics: [ModelRouteKey: ModelRuntimeMetrics] = [:]
     @Published private(set) var compactionEventCount: Int = 0
+    @Published var isSelfRebuilding: Bool = false
+    var deferredCronLogTimes: [UUID: Date] = [:]
+    var lastOpenClawSessionScanAt: Date? = nil
+    var openClawSessionScanTask: Task<Void, Never>? = nil
     private var modelSuggestionCache: [String: (signature: Int, expiresAt: Date, items: [ModelCandidateSuggestion])] = [:]
     let persistConfig: Bool
+
+    func hasActiveTask(for agentId: UUID) -> Bool {
+        activeTasks[agentId] != nil
+    }
 
     private struct UncheckedTimerBox: @unchecked Sendable {
         let timer: Timer
@@ -474,6 +482,7 @@ final class OfficeEngine: ObservableObject {
             }
         }
         pipelineTask?.cancel()
+        openClawSessionScanTask?.cancel()
         for t in activeTasks.values {
             t.cancel()
         }
@@ -851,6 +860,11 @@ final class OfficeEngine: ObservableObject {
 
     @discardableResult
     func selfRebuildAndRestart(reason: String = "") async -> (Bool, String) {
+        guard !isSelfRebuilding else {
+            return (false, "Kendini derleme işlemi zaten devam ediyor.")
+        }
+        isSelfRebuilding = true
+        defer { isSelfRebuilding = false }
         log(.info, source: "Öz-Gelişim", "Crims Office kendini derliyor ve yeniden başlatıyor: \(reason)")
         let res = await PowerShellTools.performSelfRebuild(workspacePath: workspacePath, timeoutSeconds: 240)
         if res.0 {

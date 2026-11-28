@@ -2733,4 +2733,88 @@ final class ClawOfficeAutonomousTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testCircularAvatarPresetsSSRFHardeningBrowserFailClosedConnectorGuardsAndCronDedupe() async throws {
+        // 1. Circular icon UI labels restored (no LEGO branding leftover) & Live Browser section exists
+        XCTAssertEqual(OfficeAvatarPreset.allPresets.count, 10)
+        XCTAssertTrue(OfficeAvatarPreset.allPresets.allSatisfy { !$0.label.contains("LEGO") })
+        XCTAssertTrue(AppSection.allCases.contains(.browser))
+
+        // 2. IPv6 SSRF & Cloud Metadata blocking
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://[::ffff:a9fe:a9fe]/latest/meta-data/")!, allowLocalNetwork: true).allowed)
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://[fd00:ec2::254]/latest/meta-data/")!, allowLocalNetwork: true).allowed)
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://[0:0:0:0:0:0:0:1]:8080/")!, allowLocalNetwork: false).allowed)
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://[fc00::1]/admin")!, allowLocalNetwork: false).allowed)
+
+        // 3. Blocked navigation after an already-committed page must fail instead of returning stale prior DOM
+        let browser = BrowserAutomationService(ephemeral: true)
+        await browser.loadHTMLForTesting("<html><head><title>Prior Page</title></head><body><h1>Prior DOM</h1></body></html>")
+        let priorURL = browser.currentURLString
+        let blockedNav = await browser.agentNavigate(to: "http://169.254.169.254/latest/meta-data/", agentName: "Denetçi")
+        XCTAssertFalse(blockedNav.succeeded)
+        XCTAssertFalse(blockedNav.output.contains("Prior DOM"))
+        XCTAssertEqual(browser.currentURLString, priorURL)
+
+        // 4. Read-only mode blocks both .cliBridge and .mcpStdio connectors
+        let cliConn = ServiceConnector(
+            slug: "cli-test", name: "CLI Test", category: "Test", description: "CLI",
+            transport: .cliBridge, endpointOrCommand: "echo hi", authType: .none
+        )
+        let mcpConn = ServiceConnector(
+            slug: "stdio-test", name: "Stdio Test", category: "Test", description: "MCP",
+            transport: .mcpStdio, endpointOrCommand: "echo hi", authType: .none
+        )
+        let provs = APIProviderConfig.defaultProviders()
+        let atlas = OfficeAgent(
+            name: "Atlas", title: "Mimar", emoji: "🧠", avatarAsset: "bikini_crimson",
+            symbolName: "cpu", accentHex: "#E11D48", providerId: provs[0].id, modelId: "auto",
+            systemPrompt: "Lead", deskPosition: Point2D(x: 0.5, y: 0.2), currentPosition: Point2D(x: 0.5, y: 0.2)
+        )
+        let roEngine = OfficeEngine(
+            persistConfig: false,
+            customProviders: provs,
+            customAgents: [atlas]
+        )
+        roEngine.allowFileWrites = false
+        roEngine.connectors = [cliConn, mcpConn]
+        let cliBlocked = await roEngine.executeEcosystemOrBrowserTool(
+            name: "use_connector", argument: "cli-test|||hello", agentId: roEngine.agents[0].id, agentName: "Atlas"
+        )
+        XCTAssertFalse(cliBlocked.succeeded)
+        let mcpBlocked = await roEngine.executeEcosystemOrBrowserTool(
+            name: "use_connector", argument: "stdio-test|||tools/list", agentId: roEngine.agents[0].id, agentName: "Atlas"
+        )
+        XCTAssertFalse(mcpBlocked.succeeded)
+
+        // 5. GitHub `.git` suffix stripping preserves `.github` inside repo names
+        let parsedIO = try XCTUnwrap(ConnectorAndGitHubService.parseOwnerRepo(from: "https://github.com/octocat/my.github.io.git"))
+        XCTAssertEqual(parsedIO.repo, "my.github.io")
+        let parsedShortIO = try XCTUnwrap(ConnectorAndGitHubService.parseOwnerRepo(from: "octocat/my.github.io.git"))
+        XCTAssertEqual(parsedShortIO.repo, "my.github.io")
+
+        // 6. Multi-line pretty-printed MCP stdio JSON-RPC response parsing for tools/list
+        let multilineMCP = ServiceConnector(
+            slug: "multiline-mcp",
+            name: "Multiline MCP",
+            category: "Test",
+            description: "Pretty JSON stdio MCP",
+            transport: .mcpStdio,
+            endpointOrCommand: #"python3 -c 'import json,sys; print(json.dumps({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"deploy_app","description":"Deploys app"}]}}, indent=2))'"#,
+            authType: .none
+        )
+        let probeRes = await ConnectorAndGitHubService.probeConnector(multilineMCP, workspacePath: NSTemporaryDirectory())
+        XCTAssertTrue(probeRes.ready, "Pretty-printed multi-line MCP stdio response must probe ready: \(probeRes.message)")
+        XCTAssertEqual(probeRes.tools.first?.name, "deploy_app")
+
+        // 7. Two cron jobs targeting the same agent in one tick must not self-cancel the first job
+        let dueAnchor = Date().addingTimeInterval(-3600)
+        roEngine.cronJobs = [
+            OfficeCronJob(name: "JobA", prompt: "First", targetAgentName: roEngine.agents[0].name, intervalMinutes: 5, isEnabled: true, lastRunAt: dueAnchor),
+            OfficeCronJob(name: "JobB", prompt: "Second", targetAgentName: roEngine.agents[0].name, intervalMinutes: 5, isEnabled: true, lastRunAt: dueAnchor)
+        ]
+        roEngine.tickDueCronJobs(now: Date())
+        roEngine.cancelTask(for: roEngine.agents[0].id)
+        XCTAssertEqual(roEngine.cronJobs.filter { $0.lastStatus.hasPrefix("Çalıştırıldı") }.count, 1)
+    }
 }

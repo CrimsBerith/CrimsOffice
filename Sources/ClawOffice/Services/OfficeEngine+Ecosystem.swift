@@ -56,7 +56,11 @@ extension OfficeEngine {
     }
 
     func removeConnector(id: UUID) {
+        let removed = connectors.first(where: { $0.id == id })
         connectors.removeAll { $0.id == id }
+        if persistConfig, let removed {
+            KeychainStore.shared.deleteSecret(forAccount: removed.keychainAccountKey)
+        }
         saveConfig()
     }
 
@@ -231,24 +235,24 @@ extension OfficeEngine {
                 let available = connectors.map { $0.slug }.joined(separator: ", ")
                 return ("'\(slug)' adlı connector bulunamadı. Mevcutlar: \(available). Önce `list_connectors` veya `search_github` ile ara.", false, false)
             }
-            let isReadOnlyConnectorAction = action.lowercased() == "tools/list" || action.lowercased() == "list" || action.uppercased().hasPrefix("GET ")
-            if !allowFileWrites && !isReadOnlyConnectorAction && conn.transport == .mcpStdio {
-                return ("Güvenlik ayarı: Yerel süreç çalıştıran MCP stdio eylemi salt-okunur modda kapalı.", false, false)
+            if !allowFileWrites && (conn.transport == .mcpStdio || conn.transport == .cliBridge) {
+                return ("Güvenlik ayarı: Yerel süreç çalıştıran \(conn.transport.rawValue) connector'ı salt-okunur modda kapalı.", false, false)
             }
-            let res = await ConnectorAndGitHubService.executeConnectorAction(
+            let res = await ConnectorAndGitHubService.executeConnectorActionDetailed(
                 connector: conn,
                 action: action,
                 argumentsJSON: jsonArg,
-                workspacePath: workspacePath
+                workspacePath: workspacePath,
+                clipOutput: true
             )
             if res.succeeded {
                 if let idx = connectors.firstIndex(where: { $0.id == conn.id }) {
                     connectors[idx].isVerifiedReady = true
                     connectors[idx].lastCheckedAt = Date()
-                    if action.lowercased() == "tools/list" {
-                        let parsedTools = ConnectorAndGitHubService.parseMCPToolsList(from: res.output)
-                        if !parsedTools.isEmpty {
-                            connectors[idx].discoveredTools = parsedTools
+                    let lowerAct = action.lowercased()
+                    if lowerAct.isEmpty || lowerAct == "tools/list" || lowerAct == "list" {
+                        if !res.parsedTools.isEmpty {
+                            connectors[idx].discoveredTools = res.parsedTools
                         }
                     }
                     saveConfig()

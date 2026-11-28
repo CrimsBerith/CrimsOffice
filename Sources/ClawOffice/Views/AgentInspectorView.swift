@@ -987,7 +987,7 @@ struct AgentEditSheet: View {
                             .padding(6)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                        BikiniAvatarPickerStrip(
+                        CircularAvatarPickerStrip(
                             selectedAsset: Binding(
                                 get: { draft.avatarAsset.isEmpty ? OfficeAvatarPreset.resolvedAsset(for: draft) : draft.avatarAsset },
                                 set: { draft.avatarAsset = $0 }
@@ -1018,6 +1018,9 @@ struct AgentEditSheet: View {
                         let resolvedProvId = engine.providers.contains(where: { $0.id == draft.providerId })
                             ? draft.providerId
                             : (engine.providers.first(where: { $0.isConfigured })?.id ?? engine.providers.first?.id ?? draft.providerId)
+                        if merged.providerId != resolvedProvId || merged.modelId != draft.modelId {
+                            merged.agyConversationId = nil
+                        }
                         merged.providerId = resolvedProvId
                         merged.modelId = draft.modelId
                         merged.temperature = draft.temperature

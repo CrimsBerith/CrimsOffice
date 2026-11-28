@@ -3,6 +3,7 @@ import AppKit
 
 enum AppSection: String, CaseIterable, Identifiable {
     case office = "Sanal Ofis"
+    case browser = "Canlı Browser"
     case openClawHub = "OpenClaw · Maliyet · Cron"
     case swarmTasks = "Çoklu Ajan & Swarms"
     case connectors = "Connectorlar & GitHub"
@@ -16,6 +17,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .office: return "building.2.crop.circle.fill"
+        case .browser: return "safari.fill"
         case .openClawHub: return "gauge.with.dots.needle.67percent"
         case .swarmTasks: return "person.3.sequence.fill"
         case .connectors: return "puzzlepiece.extension.fill"
@@ -176,6 +178,8 @@ struct MainContentView: View {
                     switch section {
                     case .office:
                         OfficeFloorView()
+                    case .browser:
+                        LiveBrowserView()
                     case .openClawHub:
                         OpenClawControlCenterView()
                     case .swarmTasks:
@@ -569,7 +573,7 @@ struct AddAgentSheet: View {
                             .padding(6)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                        BikiniAvatarPickerStrip(selectedAsset: $avatarAsset, accentHex: hex)
+                        CircularAvatarPickerStrip(selectedAsset: $avatarAsset, accentHex: hex)
                     }
                     .padding(14)
                     .liquidGlassCard(cornerRadius: 14)
@@ -690,5 +694,155 @@ struct MenuBarContentView: View {
             .padding(14)
         }
         .frame(width: 315)
+    }
+}
+
+struct LiveBrowserView: View {
+    @EnvironmentObject var engine: OfficeEngine
+    @State private var addressDraft: String = ""
+
+    var body: some View {
+        let browser = engine.browser
+        ZStack {
+            AmbientGlassBackdrop(accent: .blue)
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Button { browser.goBack() } label: { Image(systemName: "chevron.left") }
+                        .liquidGlassButton(prominent: false)
+                        .disabled(!browser.canGoBack)
+                        .help("Geri")
+
+                    Button { browser.goForward() } label: { Image(systemName: "chevron.right") }
+                        .liquidGlassButton(prominent: false)
+                        .disabled(!browser.canGoForward)
+                        .help("İleri")
+
+                    Button {
+                        if browser.isLoading { browser.stopLoading() } else { browser.reload() }
+                    } label: {
+                        Image(systemName: browser.isLoading ? "xmark" : "arrow.clockwise")
+                    }
+                    .liquidGlassButton(prominent: false)
+                    .help(browser.isLoading ? "Yüklemeyi Durdur" : "Yenile")
+
+                    TextField("URL veya alan adı (https://...)", text: $addressDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .liquidGlassCard(cornerRadius: 10, interactive: false)
+                        .onSubmit {
+                            browser.openFromAddressBar(addressDraft)
+                        }
+
+                    Button("Git") {
+                        browser.openFromAddressBar(addressDraft)
+                    }
+                    .liquidGlassButton(prominent: true, tint: .blue)
+                    .controlSize(.small)
+
+                    Toggle("Gizli", isOn: Binding(
+                        get: { browser.useEphemeralSession },
+                        set: { browser.switchSessionProfile(ephemeral: $0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("Geçici / gizli tarayıcı oturumuna geç")
+
+                    Toggle("Yerel Ağ", isOn: Binding(
+                        get: { browser.allowLocalNetwork },
+                        set: { browser.allowLocalNetwork = $0 }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("localhost ve özel ağ hedeflerine izin ver")
+
+                    Button {
+                        Task { _ = await browser.agentSnapshot(filter: "", agentName: "Kullanıcı") }
+                    } label: {
+                        Label("Snapshot", systemImage: "camera.viewfinder")
+                    }
+                    .liquidGlassButton(prominent: false, tint: .teal)
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 14, tint: .blue, interactive: false)
+
+                if let reason = browser.pendingHumanHandoffReason {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.badge.shield.checkmark.fill")
+                            .font(.title3)
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("İnsan Onayı / Giriş Bekleniyor (\(browser.lastActorName.isEmpty ? "Ajan" : browser.lastActorName))")
+                                .font(.caption.bold())
+                            Text(reason)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Onaylandı · Ajanı Devam Ettir") {
+                            engine.resumeAgentAfterBrowserHandoff()
+                        }
+                        .liquidGlassButton(prominent: true, tint: .green)
+                        .controlSize(.small)
+                    }
+                    .padding(10)
+                    .liquidGlassCard(cornerRadius: 12, tint: .orange, interactive: false)
+                }
+
+                if let err = browser.navigationError, !err.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        Text(err).font(.caption).lineLimit(2)
+                        Spacer()
+                        Button("Kapat") { browser.navigationError = nil }
+                            .controlSize(.small)
+                    }
+                    .padding(8)
+                    .liquidGlassCard(cornerRadius: 10, tint: .red, interactive: false)
+                }
+
+                BrowserWebViewRepresentable(browser: browser)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                    )
+            }
+            .padding(14)
+        }
+        .onAppear { addressDraft = browser.currentURLString }
+        .onChange(of: browser.currentURLString) { _, newURL in
+            if addressDraft != newURL { addressDraft = newURL }
+        }
+    }
+}
+
+private struct BrowserWebViewRepresentable: NSViewRepresentable {
+    @ObservedObject var browser: BrowserAutomationService
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView(frame: .zero)
+        attach(browser.webView, into: container)
+        return container
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if nsView.subviews.first !== browser.webView {
+            attach(browser.webView, into: nsView)
+        }
+    }
+
+    private func attach(_ webView: NSView, into container: NSView) {
+        container.subviews.forEach { $0.removeFromSuperview() }
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
     }
 }

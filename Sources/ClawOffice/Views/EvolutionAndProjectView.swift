@@ -5,7 +5,6 @@ struct EvolutionAndProjectView: View {
     @EnvironmentObject var engine: OfficeEngine
     @State private var buildOutput = ""
     @State private var isTestingBuild = false
-    @State private var isRebuilding = false
     @State private var rollbackFeedback = ""
     @State private var expandedDiffIds: Set<UUID> = []
     @State private var cachedDiffs: [UUID: [String]] = [:]
@@ -112,14 +111,14 @@ struct EvolutionAndProjectView: View {
                                 Button {
                                     pendingAction = .selfRebuild
                                 } label: {
-                                    if isRebuilding {
+                                    if engine.isSelfRebuilding {
                                         Label("Derleniyor...", systemImage: "hourglass")
                                     } else {
                                         Label("Kendini Derle ve Yeniden Başlat (Self-Rebuild)", systemImage: "hammer.fill")
                                     }
                                 }
                                 .liquidGlassButton(prominent: true, tint: .purple)
-                                .disabled(isRebuilding || isTestingBuild || engine.isRunningPipeline)
+                                .disabled(engine.isSelfRebuilding || isTestingBuild || engine.isRunningPipeline)
 
                                 Button {
                                     pendingAction = .restartApp
@@ -127,7 +126,7 @@ struct EvolutionAndProjectView: View {
                                     Label("Yeniden Başlat (Restart)", systemImage: "arrow.clockwise")
                                 }
                                 .liquidGlassButton(prominent: false)
-                                .disabled(isRebuilding || engine.isRunningPipeline)
+                                .disabled(engine.isSelfRebuilding || engine.isRunningPipeline)
 
                                 Button {
                                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: selfRepoPath)
@@ -186,13 +185,13 @@ struct EvolutionAndProjectView: View {
                                 runManualBuildCheck()
                             }
                             .liquidGlassButton(prominent: false)
-                            .disabled(isTestingBuild || isRebuilding || !workspaceExists)
+                            .disabled(isTestingBuild || engine.isSelfRebuilding || !workspaceExists)
 
                             Button("Testleri Çalıştır") {
                                 runManualTestCheck()
                             }
                             .liquidGlassButton(prominent: false, tint: .green)
-                            .disabled(isTestingBuild || isRebuilding || !workspaceExists)
+                            .disabled(isTestingBuild || engine.isSelfRebuilding || !workspaceExists)
                         }
 
                         if let bv = engine.lastBuildVerification {
@@ -340,6 +339,11 @@ struct EvolutionAndProjectView: View {
                                             }
                                             .frame(maxHeight: 150)
                                         }
+                                        .task(id: "\(rec.id.uuidString)-\(engine.workspaceRefreshNonce)") {
+                                            if cachedDiffs[rec.id] == nil {
+                                                loadDiff(for: rec)
+                                            }
+                                        }
                                     }
                                 }
                                 .padding(10)
@@ -372,6 +376,9 @@ struct EvolutionAndProjectView: View {
         .task(id: customBuildDraft) {
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
+            commitCustomBuildCommand()
+        }
+        .onDisappear {
             commitCustomBuildCommand()
         }
         .confirmationDialog(
@@ -435,12 +442,10 @@ struct EvolutionAndProjectView: View {
     }
 
     private func executeSelfRebuild() {
-        guard !isRebuilding else { return }
-        isRebuilding = true
+        guard !engine.isSelfRebuilding else { return }
         buildOutput = "$ swift build -c release && ./build_app.sh --skip-build\nDerleme başlatıldı..."
         Task { @MainActor in
             let res = await engine.selfRebuildAndRestart(reason: "Arayüzden onaylandı")
-            isRebuilding = false
             buildOutput = res.0 ? "✅ \(res.1)" : "❌ \(res.1)"
         }
     }
@@ -456,18 +461,25 @@ struct EvolutionAndProjectView: View {
             expandedDiffIds.insert(rec.id)
         }
         guard cachedDiffs[rec.id] == nil else { return }
+        loadDiff(for: rec)
+    }
+
+    private func loadDiff(for rec: FileEditRecord) {
+        let recId = rec.id
+        let relPath = rec.relativePath
+        let backupPath = rec.backupPath
         let ws = engine.workspacePath
         Task.detached(priority: .userInitiated) {
             let lines: [String]
-            if let targetURL = PowerShellTools.resolveSafeURL(rec.relativePath, workspacePath: ws) {
-                let oldText = (try? String(contentsOfFile: rec.backupPath, encoding: .utf8)) ?? ""
+            if let targetURL = PowerShellTools.resolveSafeURL(relPath, workspacePath: ws) {
+                let oldText = (try? String(contentsOfFile: backupPath, encoding: .utf8)) ?? ""
                 let newText = (try? String(contentsOf: targetURL, encoding: .utf8)) ?? ""
                 lines = LineDiffUtility.unifiedDiff(oldText: oldText, newText: newText)
             } else {
                 lines = ["Dosya yolu çözümlenemedi."]
             }
             await MainActor.run {
-                cachedDiffs[rec.id] = lines
+                cachedDiffs[recId] = lines
             }
         }
     }

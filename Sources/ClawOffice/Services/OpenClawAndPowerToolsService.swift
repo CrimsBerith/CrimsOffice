@@ -245,7 +245,8 @@ enum OpenClawWorkspaceService {
         for builtIn in builtInSkills() { found[builtIn.id] = builtIn }
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let roots = [openClawHome + "/skills", home + "/.openclaw/skills", workspacePath + "/skills", workspacePath + "/.claude/skills"]
+        // Load project/default skills first so user edits saved under openClawHome/skills take precedence.
+        let roots = [workspacePath + "/.claude/skills", workspacePath + "/skills", home + "/.openclaw/skills", openClawHome + "/skills"]
         let fm = FileManager.default
 
         for rootPath in roots {

@@ -12,6 +12,10 @@ struct ConnectorsAndHubView: View {
     @State private var showAddConnectorSheet: Bool = false
     @State private var tokenDrafts: [UUID: String] = [:]
     @State private var testingIds: Set<UUID> = []
+    @State private var searchGeneration: Int = 0
+    @State private var inspectingRepo: String? = nil
+    @State private var pendingDeleteConnector: ServiceConnector? = nil
+    private let builtInSlugs: Set<String> = Set(ServiceConnector.builtInCatalog().map(\.slug))
 
     var body: some View {
         ZStack {
@@ -107,6 +111,7 @@ struct ConnectorsAndHubView: View {
                                 }
                                 .liquidGlassButton(prominent: false)
                                 .controlSize(.small)
+                                .disabled(isSearchingGH)
                             }
                         }
                     }
@@ -147,9 +152,28 @@ struct ConnectorsAndHubView: View {
             }
         }
         .onAppear {
-            for c in engine.connectors where tokenDrafts[c.id] == nil {
-                tokenDrafts[c.id] = c.apiKey
+            syncTokenDrafts()
+        }
+        .onChange(of: engine.connectors) { _, _ in
+            syncTokenDrafts()
+        }
+        .confirmationDialog(
+            "'\(pendingDeleteConnector?.name ?? "Connector")' Silinsin mi?",
+            isPresented: Binding(
+                get: { pendingDeleteConnector != nil },
+                set: { if !$0 { pendingDeleteConnector = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Sil", role: .destructive) {
+                if let c = pendingDeleteConnector {
+                    engine.removeConnector(id: c.id)
+                    tokenDrafts.removeValue(forKey: c.id)
+                    actionFeedback = "\(c.name) ve Keychain anahtarı silindi."
+                    pendingDeleteConnector = nil
+                }
             }
+            Button("İptal", role: .cancel) { pendingDeleteConnector = nil }
         }
         .sheet(isPresented: $showInspectSheet) {
             VStack(alignment: .leading, spacing: 12) {
@@ -199,13 +223,25 @@ struct ConnectorsAndHubView: View {
                     Text(conn.description).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Toggle(conn.name, isOn: Binding(
-                    get: { conn.isEnabled },
-                    set: { _ in engine.toggleConnector(id: conn.id) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-            }
+                    Toggle(conn.name, isOn: Binding(
+                        get: { conn.isEnabled },
+                        set: { _ in engine.toggleConnector(id: conn.id) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+
+                    if !builtInSlugs.contains(conn.slug) {
+                        Button(role: .destructive) {
+                            pendingDeleteConnector = conn
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundStyle(.red.opacity(0.85))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Özel connector'ı sil")
+                    }
+                }
 
             HStack(spacing: 8) {
                 Text(conn.endpointOrCommand)
@@ -351,15 +387,19 @@ struct ConnectorsAndHubView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("İncele") {
+                Button(inspectingRepo == cand.fullName ? "İnceleniyor..." : "İncele") {
+                    guard inspectingRepo == nil else { return }
+                    inspectingRepo = cand.fullName
                     Task {
                         let res = await ConnectorAndGitHubService.inspectGitHubRepo(target: cand.fullName)
+                        inspectingRepo = nil
                         inspectResultText = res.summary
                         showInspectSheet = true
                     }
                 }
                 .liquidGlassButton(prominent: false, tint: .cyan)
                 .controlSize(.small)
+                .disabled(inspectingRepo != nil)
 
                 Button("SKILL.md Kur") {
                     Task {
@@ -386,10 +426,26 @@ struct ConnectorsAndHubView: View {
     }
 
     private func runGHSearch() {
+        searchGeneration += 1
+        let gen = searchGeneration
+        let q = ghQuery
+        let k = ghKind
         isSearchingGH = true
         Task {
-            ghSummaryOutput = await engine.searchGitHubInHub(query: ghQuery, kind: ghKind)
+            let summary = await engine.searchGitHubInHub(query: q, kind: k)
+            guard searchGeneration == gen else { return }
+            ghSummaryOutput = summary
             isSearchingGH = false
+        }
+    }
+
+    private func syncTokenDrafts() {
+        let validIds = Set(engine.connectors.map(\.id))
+        for k in tokenDrafts.keys where !validIds.contains(k) {
+            tokenDrafts.removeValue(forKey: k)
+        }
+        for c in engine.connectors {
+            tokenDrafts[c.id] = c.apiKey
         }
     }
 }
@@ -421,46 +477,55 @@ private struct AddConnectorSheet: View {
                         Text(t.rawValue).tag(t)
                     }
                 }
-
-                if transport != .mcpStdio {
-                    Picker("Kimlik Doğrulama", selection: $authType) {
-                        ForEach(ConnectorAuthType.allCases, id: \.self) { a in
-                            Text(a.rawValue).tag(a)
-                        }
+                .onChange(of: transport) { _, next in
+                    if next == .mcpStdio && authType == .bearerToken && apiKey.isEmpty {
+                        authType = .none
                     }
                 }
 
-            TextField(transport == .mcpStdio ? "Komut (ör. npx -y @modelcontextprotocol/server-github)" : "Endpoint URL (https://...)", text: $endpoint)
-                .textFieldStyle(.roundedBorder)
-            TextField("Açıklama", text: $description)
-                .textFieldStyle(.roundedBorder)
-            TextField("Secret Env / Token Etiketi", text: $secretEnvName)
-                .textFieldStyle(.roundedBorder)
-            SecureField("API Anahtarı / Token (Keychain'de saklanır)", text: $apiKey)
-                .textFieldStyle(.roundedBorder)
-
-            HStack {
-                Spacer()
-                Button("İptal") { dismiss() }
-                Button("Kaydet") {
-                    let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    let conn = ServiceConnector(
-                        slug: cleanSlug.isEmpty ? "custom" : cleanSlug,
-                        name: name.isEmpty ? "Özel Connector" : name,
-                        category: "Özel",
-                        description: description,
-                        transport: transport,
-                        endpointOrCommand: endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-                        authType: authType,
-                        secretEnvName: secretEnvName,
-                        apiKey: apiKey
-                    )
-                    engine.addOrUpdateConnector(conn)
-                    dismiss()
+                Picker("Kimlik Doğrulama", selection: $authType) {
+                    ForEach(ConnectorAuthType.allCases, id: \.self) { a in
+                        Text(a.rawValue).tag(a)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+
+                TextField(transport == .mcpStdio ? "Komut (ör. npx -y @modelcontextprotocol/server-github)" : "Endpoint URL (https://...)", text: $endpoint)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Açıklama", text: $description)
+                    .textFieldStyle(.roundedBorder)
+                if authType != .none {
+                    TextField("Secret Env / Token Etiketi", text: $secretEnvName)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("API Anahtarı / Token (Keychain'de saklanır)", text: $apiKey)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("İptal") { dismiss() }
+                    Button("Kaydet") {
+                        let rawSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .lowercased()
+                            .replacingOccurrences(of: "[^a-z0-9-]+", with: "-", options: .regularExpression)
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                        let resolvedSlug = rawSlug.isEmpty ? "custom-\(UUID().uuidString.prefix(4).lowercased())" : rawSlug
+                        let conn = ServiceConnector(
+                            slug: resolvedSlug,
+                            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Özel Connector" : name.trimmingCharacters(in: .whitespacesAndNewlines),
+                            category: "Özel",
+                            description: description,
+                            transport: transport,
+                            endpointOrCommand: endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                            authType: authType,
+                            secretEnvName: secretEnvName,
+                            apiKey: authType == .none ? "" : apiKey
+                        )
+                        engine.addOrUpdateConnector(conn)
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
         }
         .padding(18)
