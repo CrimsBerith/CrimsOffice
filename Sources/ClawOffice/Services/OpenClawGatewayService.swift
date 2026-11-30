@@ -55,6 +55,54 @@ final class OpenClawGatewayService: @unchecked Sendable {
         return Data(base64Encoded: body)
     }
 
+    static func extractEd25519PrivateSeed(fromPKCS8DER der: Data) -> Data? {
+        if der.count == 32 {
+            return der
+        }
+        // RFC 5958 / 8410 Ed25519 PKCS#8 v1 (48B) or v2 (with [1] publicKey bitstring):
+        // Contains OID 1.3.101.112 (06 03 2B 65 70) followed by privateKey OCTET STRING wrapping 04 20 <32-byte seed>.
+        let oid: [UInt8] = [0x06, 0x03, 0x2B, 0x65, 0x70]
+        let bytes = [UInt8](der)
+        if let oidRange = bytes.firstRange(of: oid) {
+            var searchStart = oidRange.upperBound
+            while searchStart + 34 <= bytes.count {
+                if bytes[searchStart] == 0x04 && bytes[searchStart + 1] == 0x20 {
+                    let seedStart = searchStart + 2
+                    let seedEnd = seedStart + 32
+                    if seedEnd <= bytes.count {
+                        return Data(bytes[seedStart..<seedEnd])
+                    }
+                }
+                searchStart += 1
+            }
+        }
+        if der.count == 48 {
+            return Data(der.suffix(32))
+        }
+        return nil
+    }
+
+    static func extractEd25519PublicKey(fromSPKIDER der: Data) -> Data? {
+        if der.count == 32 {
+            return der
+        }
+        let oid: [UInt8] = [0x06, 0x03, 0x2B, 0x65, 0x70]
+        let bytes = [UInt8](der)
+        if let oidRange = bytes.firstRange(of: oid) {
+            var idx = oidRange.upperBound
+            while idx + 35 <= bytes.count {
+                if bytes[idx] == 0x03 && bytes[idx + 1] == 0x21 && bytes[idx + 2] == 0x00 {
+                    return Data(bytes[(idx + 3)..<(idx + 35)])
+                }
+                idx += 1
+            }
+        }
+        if der.count >= 32 {
+            return Data(der.suffix(32))
+        }
+        return nil
+    }
+
     static func signDeviceAuthV3(
         deviceId: String,
         privateKeyPEM: String,
@@ -68,9 +116,11 @@ final class OpenClawGatewayService: @unchecked Sendable {
         platform: String = "macos",
         deviceFamily: String = "desktop"
     ) -> String? {
-        guard let der = parsePEMBase64(privateKeyPEM), der.count >= 32 else { return nil }
-        let rawSeed = Data(der.suffix(32))
-        guard let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: rawSeed) else { return nil }
+        guard let der = parsePEMBase64(privateKeyPEM),
+              let rawSeed = extractEd25519PrivateSeed(fromPKCS8DER: der),
+              let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: rawSeed) else {
+            return nil
+        }
 
         let payload = [
             "v3", deviceId, clientId, clientMode, role,
@@ -93,8 +143,9 @@ final class OpenClawGatewayService: @unchecked Sendable {
         }
         let pubPEM = (obj["publicKeyPem"] as? String) ?? ""
         let rawPub: String
-        if let pubDER = parsePEMBase64(pubPEM), pubDER.count >= 32 {
-            rawPub = base64URLEncode(Data(pubDER.suffix(32)))
+        if let pubDER = parsePEMBase64(pubPEM),
+           let pubBytes = extractEd25519PublicKey(fromSPKIDER: pubDER) {
+            rawPub = base64URLEncode(pubBytes)
         } else {
             rawPub = ""
         }
@@ -540,12 +591,21 @@ final class OpenClawGatewayService: @unchecked Sendable {
         ports.sort { $0.port < $1.port }
 
         let fm = FileManager.default
-        let openClawJSON = fm.homeDirectoryForCurrentUser.appendingPathComponent(".openclaw/openclaw.json")
+        let openClawDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".openclaw")
+        let sensitiveFiles = [
+            openClawDir.appendingPathComponent("openclaw.json"),
+            openClawDir.appendingPathComponent("identity/device.json"),
+            openClawDir.appendingPathComponent("identity/device-auth.json")
+        ]
         var openClawPermsOK = true
-        if fm.fileExists(atPath: openClawJSON.path),
-           let attrs = try? fm.attributesOfItem(atPath: openClawJSON.path),
-           let posix = attrs[.posixPermissions] as? Int {
-            openClawPermsOK = (posix & 0o077) == 0
+        var permBadFiles: [String] = []
+        for fileURL in sensitiveFiles where fm.fileExists(atPath: fileURL.path) {
+            if let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+               let posix = attrs[.posixPermissions] as? Int,
+               (posix & 0o077) != 0 {
+                openClawPermsOK = false
+                permBadFiles.append(fileURL.lastPathComponent)
+            }
         }
 
         let persistedProviderKeys = providers.filter {
@@ -564,24 +624,24 @@ final class OpenClawGatewayService: @unchecked Sendable {
 
         let findings: [SecurityFindingItem] = [
             SecurityFindingItem(
-                title: "Keychain API Anahtarı İzolasyonu",
+                title: "Kasa API Anahtarı İzolasyonu",
                 passed: unmigratedPlaintextCount == 0,
                 severity: "Yüksek",
                 detail: unmigratedPlaintextCount == 0
-                    ? "\(keychainCount) gizli anahtar düz metin JSON yerine macOS Keychain içinde korunuyor."
-                    : "\(unmigratedPlaintextCount) anahtar henüz Keychain yerine bellekte/düz metinde kalmış olabilir."
+                    ? "\(keychainCount) gizli anahtar düz metin JSON yerine parola istemeyen yerel AES-GCM Kasa içinde şifreli olarak korunuyor."
+                    : "\(unmigratedPlaintextCount) anahtar henüz Kasa yerine bellekte/düz metinde kalmış olabilir."
             ),
             SecurityFindingItem(
-                title: "~/.openclaw/openclaw.json Dosya İzinleri (0600)",
+                title: "~/.openclaw/ Hassas Dosya İzinleri (0600)",
                 passed: openClawPermsOK,
                 severity: "Orta",
-                detail: openClawPermsOK ? "Yalnızca mevcut kullanıcı erişebilir." : "Grup/diğer okuma izinlerini `chmod 600` ile daraltın."
+                detail: openClawPermsOK ? "openclaw.json ve identity/*.json yalnızca mevcut kullanıcı erişimine açık." : "Grup/diğer okuma izinlerini `chmod 600` ile daraltın: \(permBadFiles.joined(separator: ", "))."
             ),
             SecurityFindingItem(
                 title: "Swarms Loopback Bağlantısı (127.0.0.1:\(swarmsPort))",
                 passed: true,
                 severity: "Bilgi",
-                detail: swarmsActive ? "Yalnızca yerel loopback üzerinden hizmet veriyor." : "Şu anda pasif (talep edildiğinde açılır)."
+                detail: swarmsActive ? "Yalnızca yerel loopback üzerinden Bearer token korumasıyla hizmet veriyor." : "Şu anda pasif (talep edildiğinde Bearer token ile açılır)."
             ),
             SecurityFindingItem(
                 title: "Tehlikeli Shell Komut Engellemesi & Redaksiyon",
@@ -593,8 +653,9 @@ final class OpenClawGatewayService: @unchecked Sendable {
 
         var score = 100
         if !openClawPermsOK { score -= 12 }
+        if unmigratedPlaintextCount > 0 { score -= min(30, unmigratedPlaintextCount * 10) }
         score -= ports.filter { $0.status == "Uyarı" }.count * 6
-        score = max(55, min(100, score))
+        score = max(40, min(100, score))
 
         return SecurityAuditSnapshot(
             score: score,
@@ -630,7 +691,7 @@ final class OpenClawGatewayService: @unchecked Sendable {
                 switch connState {
                 case .ready:
                     state.complete(conn, true, cont)
-                case .failed, .cancelled:
+                case .waiting, .failed, .cancelled:
                     state.complete(conn, false, cont)
                 default:
                     break

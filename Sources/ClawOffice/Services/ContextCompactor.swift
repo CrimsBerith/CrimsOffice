@@ -194,9 +194,18 @@ enum ContextCompactor: Sendable {
         recent = fitRecentMessages(recent, remainingBudget: max(4_500, charBudget - reservedChars))
 
         if let pinnedGoalMsg {
-            output.append(pinnedGoalMsg)
-        }
-        if !middle.isEmpty || !existingSummaries.isEmpty {
+            if !middle.isEmpty || !existingSummaries.isEmpty {
+                let mergedGoalSummary = ChatMessage(
+                    role: pinnedGoalMsg.role,
+                    content: pinnedGoalMsg.content + "\n\n" + summaryBody,
+                    modelUsed: "auto-compact",
+                    providerName: "ContextCompactor"
+                )
+                output.append(mergedGoalSummary)
+            } else {
+                output.append(pinnedGoalMsg)
+            }
+        } else if !middle.isEmpty || !existingSummaries.isEmpty {
             output.append(ChatMessage(
                 role: "user",
                 content: summaryBody,
@@ -225,13 +234,20 @@ enum ContextCompactor: Sendable {
             return "TOPLANTI KONUSU: \(goal)\n\n...[önceki bölüm özetlendi]...\n\n" + String(transcript.suffix(max(2000, maxChars - 300)))
         }
 
+        var normalizedBlocks: [String] = []
+        if let firstBlock = blocks.first, !firstBlock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            normalizedBlocks.append(firstBlock)
+        }
+        for block in blocks.dropFirst() {
+            normalizedBlocks.append("[" + block)
+        }
+
         var olderBullets: [String] = []
         var keptTail: [String] = []
         var tailChars = 0
         let tailBudget = Int(Double(maxChars) * 0.62)
 
-        for block in blocks.dropFirst().reversed() {
-            let formatted = "[" + block
+        for formatted in normalizedBlocks.reversed() {
             if tailChars + formatted.count <= tailBudget || keptTail.count < 2 {
                 keptTail.insert(formatted, at: 0)
                 tailChars += formatted.count + 2
@@ -379,10 +395,58 @@ enum ContextCompactor: Sendable {
         return result
     }
 
+    /// Observation masking: preserves the most recent `keepLastRawObservations` verbatim and archives
+    /// older oversized tool observations (> `maxInlineChars`) into SQLite with `memory_fetch(id)` pointers.
+    static func maskOlderObservations(
+        _ messages: [ChatMessage],
+        keepLastRawObservations: Int = 3,
+        maxInlineChars: Int = 1200,
+        archiver: ((_ toolName: String, _ rawContent: String) -> String)? = nil
+    ) -> (messages: [ChatMessage], maskedCount: Int) {
+        let safeKeep = max(1, keepLastRawObservations)
+        func isObservation(_ msg: ChatMessage) -> Bool {
+            if msg.role == "tool" { return true }
+            let trimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return msg.role == "user" && trimmed.hasPrefix("[ARAÇ VE İŞLEM ÇIKTILARI")
+        }
+
+        let obsIndices = messages.indices.filter { isObservation(messages[$0]) }
+        guard obsIndices.count > safeKeep else {
+            return (messages, 0)
+        }
+        let protectedTail = Set(obsIndices.suffix(safeKeep))
+        var out = messages
+        var masked = 0
+
+        for idx in obsIndices where !protectedTail.contains(idx) {
+            let content = out[idx].content
+            guard content.count > maxInlineChars else { continue }
+            // Skip if already masked
+            if content.contains("<tool name=\"memory_fetch\">") || content.contains("memory_fetch(id:") { continue }
+            let toolLabel = out[idx].toolName ?? "tool_output"
+            let archiveId = archiver?(toolLabel, content)
+                ?? MemoryIndexService.shared.archiveObservation(toolName: toolLabel, content: content)
+            let firstLine = content
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty && !$0.hasPrefix("[ARAÇ VE") }) ?? ""
+            let preview = String(firstLine.prefix(160))
+            out[idx].content = "[Maskelenmiş Gözlem (\(content.count) kr) · Önizleme: \(preview)]\nTam ham çıktıyı gerektiğinde okumak için `<tool name=\"memory_fetch\">\(archiveId)</tool>` çağır."
+            masked += 1
+        }
+        return (out, masked)
+    }
+
     private static func clipMiddleText(_ text: String, maxChars: Int) -> String {
         guard text.count > maxChars, maxChars > 200 else { return text }
-        let head = Int(Double(maxChars) * 0.62)
-        let tail = max(60, maxChars - head - 32)
-        return String(text.prefix(head)) + "\n... [bağlam sıkıştırıldı] ...\n" + String(text.suffix(tail))
+        var headLen = Int(Double(maxChars) * 0.62)
+        // Avoid slicing directly through the middle of an opening/closing <tool ...> tag
+        let candidateHead = String(text.prefix(headLen))
+        if let lastOpen = candidateHead.range(of: "<tool", options: .backwards),
+           candidateHead.range(of: "</tool>", options: .backwards).map({ $0.upperBound <= lastOpen.lowerBound }) ?? true {
+            headLen = max(80, text.distance(from: text.startIndex, to: lastOpen.lowerBound))
+        }
+        let tailLen = max(60, maxChars - headLen - 32)
+        return String(text.prefix(headLen)) + "\n... [bağlam sıkıştırıldı] ...\n" + String(text.suffix(tailLen))
     }
 }

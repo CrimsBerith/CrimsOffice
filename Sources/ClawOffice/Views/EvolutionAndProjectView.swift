@@ -16,12 +16,14 @@ struct EvolutionAndProjectView: View {
         case selfRebuild
         case restartApp
         case rollback(FileEditRecord)
+        case rollbackGroup(UUID, Int)
 
         var id: String {
             switch self {
             case .selfRebuild: return "selfRebuild"
             case .restartApp: return "restartApp"
             case .rollback(let rec): return "rollback-\(rec.id.uuidString)"
+            case .rollbackGroup(let gid, _): return "rollbackGroup-\(gid.uuidString)"
             }
         }
 
@@ -30,6 +32,7 @@ struct EvolutionAndProjectView: View {
             case .selfRebuild: return "Crims Office Kendini Derlesin ve Yeniden Başlatsın mı?"
             case .restartApp: return "Crims Office Yeniden Başlatılsın mı?"
             case .rollback(let rec): return "'\(rec.relativePath)' Değişikliği Geri Alınsın mı?"
+            case .rollbackGroup(_, let count): return "Bu Turdaki \(count) Dosya Değişikliği Topluca Geri Alınsın mı?"
             }
         }
 
@@ -43,6 +46,8 @@ struct EvolutionAndProjectView: View {
                 return rec.wasNewFile
                     ? "Ajanın yeni oluşturduğu bu dosya silinecektir."
                     : "Dosya, düzenleme öncesi yedek sürümüne döndürülecektir."
+            case .rollbackGroup:
+                return "Aynı ajan turunda değiştirilen veya oluşturulan tüm dosyalar yedeklerine geri döndürülecektir."
             }
         }
     }
@@ -73,7 +78,7 @@ struct EvolutionAndProjectView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .purple)
+            AmbientGlassBackdrop()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     // Header
@@ -81,14 +86,13 @@ struct EvolutionAndProjectView: View {
                         GlassSectionHeader(
                             title: "Proje Geliştirme & Öz-Gelişim Merkezi",
                             subtitle: "Güvenli otonom kod düzenleme, otomatik derleme/onarım kapısı (Build Gate), 1-tık geri alma ve ekip retrospektifi.",
-                            systemImage: "hammer.circle.fill",
-                            tint: .purple
+                            systemImage: "hammer.circle.fill"
                         )
                         Spacer()
                         Button { pickFolder() } label: {
                             Label("Proje Klasörü", systemImage: "folder.badge.gearshape")
                         }
-                        .liquidGlassButton(prominent: true, tint: .purple)
+                        .liquidGlassButton(prominent: true)
                     }
 
                     // Crims Office Self-Evolution & Mac Control Card
@@ -100,7 +104,7 @@ struct EvolutionAndProjectView: View {
                             Text(selfRepoPath)
                                 .font(.system(.caption2, design: .monospaced))
                                 .padding(.horizontal, 8).padding(.vertical, 3)
-                                .liquidGlassCapsule(tint: .purple, interactive: false)
+                                .liquidGlassCapsule(interactive: false)
                         }
 
                         Text("Crims Office kendi Swift kaynak kodunu okuyup düzenleyebilir, derleme hatalarını kontrol edebilir ve ardından tek tıkla veya otonom komutla kendini yeniden derleyip başlatabilir.")
@@ -117,7 +121,7 @@ struct EvolutionAndProjectView: View {
                                         Label("Kendini Derle ve Yeniden Başlat (Self-Rebuild)", systemImage: "hammer.fill")
                                     }
                                 }
-                                .liquidGlassButton(prominent: true, tint: .purple)
+                                .liquidGlassButton(prominent: true)
                                 .disabled(engine.isSelfRebuilding || isTestingBuild || engine.isRunningPipeline)
 
                                 Button {
@@ -138,7 +142,7 @@ struct EvolutionAndProjectView: View {
                         }
                     }
                     .padding(16)
-                    .liquidGlassCard(cornerRadius: 18, tint: .purple)
+                    .liquidGlassCard(cornerRadius: 16)
 
                     // Autonomous Project Development Controls
                     VStack(alignment: .leading, spacing: 12) {
@@ -169,7 +173,7 @@ struct EvolutionAndProjectView: View {
                             set: { engine.autoVerifyBuild = $0; engine.saveConfig() }
                         ))
 
-                        Toggle("Ofiste Boşta Kalan Ajanların Kahve Molası Hareketi (0 Token)", isOn: Binding(
+                        Toggle("Boştaki AI Düğümlerinin Otomatik Bölge Senkronu (0 Token)", isOn: Binding(
                             get: { engine.enableSocialChatter },
                             set: { engine.enableSocialChatter = $0; engine.saveConfig() }
                         ))
@@ -190,7 +194,7 @@ struct EvolutionAndProjectView: View {
                             Button("Testleri Çalıştır") {
                                 runManualTestCheck()
                             }
-                            .liquidGlassButton(prominent: false, tint: .green)
+                            .liquidGlassButton(prominent: false)
                             .disabled(isTestingBuild || engine.isSelfRebuilding || !workspaceExists)
                         }
 
@@ -199,7 +203,41 @@ struct EvolutionAndProjectView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(bv.passed ? .green : .orange)
                                 .padding(.horizontal, 10).padding(.vertical, 4)
-                                .liquidGlassCapsule(tint: bv.passed ? .green : .orange, interactive: false)
+                                .liquidGlassCapsule(interactive: false)
+                        }
+
+                        if let sprint = engine.activeSprintSession,
+                           sprint.status == .paused || sprint.status == .failed {
+                            HStack(spacing: 10) {
+                                Image(systemName: "pause.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Duraklatılmış Otonom Sprint (Faz \(sprint.currentIteration)/\(sprint.maxIterations))")
+                                        .font(.caption.bold())
+                                    Text(sprint.goal)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Button {
+                                    engine.resumeAutonomousSprint()
+                                } label: {
+                                    Label("Kaldığı Yerden Sürdür", systemImage: "play.fill")
+                                }
+                                .liquidGlassButton(prominent: true)
+                                .disabled(engine.isRunningPipeline)
+
+                                Button("Temizle") {
+                                    engine.activeSprintSession = nil
+                                    engine.saveConfig()
+                                }
+                                .liquidGlassButton(prominent: false)
+                                .disabled(engine.isRunningPipeline)
+                            }
+                            .padding(10)
+                            .liquidGlassCard(cornerRadius: 12)
                         }
 
                         if !buildOutput.isEmpty {
@@ -212,17 +250,17 @@ struct EvolutionAndProjectView: View {
                                         .padding(10)
                                 }
                                 .frame(height: 120)
-                                .foregroundStyle(Color(red: 0.48, green: 0.94, blue: 0.60))
+                                .foregroundStyle(.primary.opacity(0.9))
                             }
                         }
                     }
                     .padding(16)
-                    .liquidGlassCard(cornerRadius: 18, tint: .blue)
+                    .liquidGlassCard(cornerRadius: 16)
 
                     // Team Self-Improvement Engine
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Label("Ekip Öz-Gelişim Motoru (Self-Improvement)", systemImage: "brain.head.profile")
+                            Label("Ekip Öz-Gelişim Motoru (Self-Improvement)", systemImage: "brain.fill")
                                 .font(.headline)
                             Spacer()
                             Toggle("Sprint Sonrası Otomatik Öğren", isOn: Binding(
@@ -313,6 +351,16 @@ struct EvolutionAndProjectView: View {
                                             .controlSize(.small)
                                         }
                                         if !rec.rolledBack && (!rec.backupPath.isEmpty || rec.wasNewFile) {
+                                            if let gid = rec.editGroupId {
+                                                let groupCount = engine.fileEdits.filter { $0.editGroupId == gid && !$0.rolledBack && (!$0.backupPath.isEmpty || $0.wasNewFile) }.count
+                                                if groupCount > 1 {
+                                                    Button("Turu Toplu Geri Al (\(groupCount))") {
+                                                        pendingAction = .rollbackGroup(gid, groupCount)
+                                                    }
+                                                    .liquidGlassButton(prominent: false, tint: .red)
+                                                    .controlSize(.small)
+                                                }
+                                            }
                                             Button("Geri Al (Rollback)") {
                                                 pendingAction = .rollback(rec)
                                             }
@@ -404,6 +452,12 @@ struct EvolutionAndProjectView: View {
                         let r = engine.rollbackEdit(id: rec.id)
                         rollbackFeedback = r.1
                         cachedDiffs.removeValue(forKey: rec.id)
+                    }
+                case .rollbackGroup(let gid, _):
+                    Button("Turu Toplu Geri Al", role: .destructive) {
+                        let r = engine.rollbackEditGroup(groupId: gid)
+                        rollbackFeedback = r.1
+                        cachedDiffs.removeAll()
                     }
                 }
             }

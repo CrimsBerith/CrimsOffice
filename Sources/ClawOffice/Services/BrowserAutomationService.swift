@@ -19,6 +19,7 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
     @Published var pendingHandoffAgentId: UUID? = nil
     @Published var navigationError: String? = nil
     @Published var actionLogs: [String] = []
+    @Published var telemetryErrors: [String] = []
 
     private(set) var webView: WKWebView
     private var navContinuation: CheckedContinuation<Result<Void, Error>, Never>?
@@ -29,6 +30,16 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
     private var blockedByPolicyInActiveNav: Bool = false
     private var kvObservations: [NSKeyValueObservation] = []
 
+    private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+        weak var owner: BrowserAutomationService?
+        init(owner: BrowserAutomationService) { self.owner = owner }
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            Task { @MainActor [weak owner] in
+                owner?.handleTelemetryMessage(message)
+            }
+        }
+    }
+
     init(ephemeral: Bool = false) {
         self.useEphemeralSession = ephemeral
         self.webView = Self.makeWebView(ephemeral: ephemeral)
@@ -36,11 +47,52 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         configureWebView(self.webView)
     }
 
+    private static let telemetryCaptureScriptSource = """
+    (() => {
+        if (window.__clawTelemetryInstalled) return;
+        window.__clawTelemetryInstalled = true;
+        const post = (kind, detail) => {
+            try {
+                window.webkit?.messageHandlers?.clawTelemetry?.postMessage({
+                    kind: String(kind || 'log'),
+                    detail: String(detail || '').slice(0, 500)
+                });
+            } catch (_) {}
+        };
+        const origErr = console.error;
+        console.error = function(...args) {
+            try { post('console.error', args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')); } catch (_) {}
+            return origErr.apply(this, args);
+        };
+        window.addEventListener('error', (ev) => {
+            post('window.error', (ev.message || 'Script error') + (ev.filename ? ' @ ' + ev.filename : ''));
+        });
+        window.addEventListener('unhandledrejection', (ev) => {
+            post('unhandledrejection', ev.reason ? (ev.reason.message || String(ev.reason)) : 'Promise rejected');
+        });
+        if (typeof window.fetch === 'function') {
+            const origFetch = window.fetch;
+            window.fetch = async function(...args) {
+                const res = await origFetch.apply(this, args);
+                if (res && res.status >= 400) {
+                    post('http.' + res.status, String(res.url || args[0] || ''));
+                }
+                return res;
+            };
+        }
+    })();
+    """
+
     private static func makeWebView(ephemeral: Bool) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = ephemeral ? .nonPersistent() : .default()
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        cfg.userContentController.addUserScript(WKUserScript(
+            source: telemetryCaptureScriptSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820), configuration: cfg)
         view.allowsBackForwardNavigationGestures = true
         return view
@@ -50,6 +102,8 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         kvObservations.removeAll()
         wv.navigationDelegate = self
         wv.uiDelegate = self
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "clawTelemetry")
+        wv.configuration.userContentController.add(WeakScriptMessageHandler(owner: self), name: "clawTelemetry")
         kvObservations.append(wv.observe(\.title, options: [.new]) { [weak self] view, _ in
             Task { @MainActor in
                 let t = view.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -70,6 +124,19 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
                 self?.canGoForward = view.canGoForward
             }
         })
+    }
+
+    private func handleTelemetryMessage(_ message: WKScriptMessage) {
+        guard let dict = message.body as? [String: Any],
+              let kind = dict["kind"] as? String,
+              let detail = dict["detail"] as? String,
+              !detail.isEmpty else { return }
+        let line = "[\(kind)] \(detail)"
+        telemetryErrors.insert(line, at: 0)
+        if telemetryErrors.count > 40 {
+            telemetryErrors.removeLast(telemetryErrors.count - 40)
+        }
+        appendLog("🩺 \(line)")
     }
 
     func switchSessionProfile(ephemeral: Bool) {
@@ -316,6 +383,12 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
             const tag = (el.tagName || '').toLowerCase();
             const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 80);
             try { el.focus(); } catch (_) {}
+            try {
+                el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+                el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            } catch (_) {}
             el.click();
             return JSON.stringify({ ok: true, tag, label, href });
         })()
@@ -543,8 +616,26 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         let cfg = WKSnapshotConfiguration()
         cfg.rect = webView.bounds
         do {
+            final class SnapshotResumeGuard: @unchecked Sendable {
+                private let lock = NSLock()
+                private var resumed = false
+                func claim() -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !resumed else { return false }
+                    resumed = true
+                    return true
+                }
+            }
+            let guardBox = SnapshotResumeGuard()
             let image: NSImage = try await withCheckedThrowingContinuation { cont in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
+                    if guardBox.claim() {
+                        cont.resume(throwing: NSError(domain: "BrowserAutomation", code: NSURLErrorTimedOut, userInfo: [NSLocalizedDescriptionKey: "Ekran görüntüsü zaman aşımı (8 sn)."]))
+                    }
+                }
                 webView.takeSnapshot(with: cfg) { img, err in
+                    guard guardBox.claim() else { return }
                     if let err {
                         cont.resume(throwing: err)
                     } else if let img {
@@ -667,12 +758,35 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         lines.append("")
         lines.append("📝 Sayfa Metni:")
         lines.append(bodyText.isEmpty ? "(Boş)" : bodyText)
+        if !telemetryErrors.isEmpty {
+            lines.append("")
+            lines.append("🩺 Yakalanan Sayfa/Ağ Hataları (son \(min(5, telemetryErrors.count))):")
+            lines.append(contentsOf: telemetryErrors.prefix(5))
+        }
         return lines.joined(separator: "\n")
     }
 
-    private func evaluateJSString(_ script: String) async throws -> String {
-        try await withCheckedThrowingContinuation { cont in
+    private func evaluateJSString(_ script: String, timeoutSeconds: TimeInterval = 8.0) async throws -> String {
+        final class JSResumeGuard: @unchecked Sendable {
+            private let lock = NSLock()
+            private var resumed = false
+            func claim() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !resumed else { return false }
+                resumed = true
+                return true
+            }
+        }
+        let guardBox = JSResumeGuard()
+        return try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) {
+                if guardBox.claim() {
+                    cont.resume(throwing: NSError(domain: "BrowserAutomation", code: NSURLErrorTimedOut, userInfo: [NSLocalizedDescriptionKey: "JavaScript yürütme zaman aşımı (\(Int(timeoutSeconds)) sn)."]))
+                }
+            }
             webView.evaluateJavaScript(script) { result, error in
+                guard guardBox.claim() else { return }
                 if let error {
                     cont.resume(throwing: error)
                 } else if let str = result as? String {
@@ -826,5 +940,31 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
             }
         }
         return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        appendLog("💬 [JS Alert]: \(String(message.prefix(160)))")
+        completionHandler()
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        appendLog("💬 [JS Confirm → false]: \(String(message.prefix(160)))")
+        completionHandler(false)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        appendLog("💬 [JS Prompt → nil]: \(String(prompt.prefix(160)))")
+        completionHandler(nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        appendLog("⚠️ WebContent süreci sonlandı; sayfa yeniden yükleniyor.")
+        finishPendingNavigation(token: self.activeNavToken, with: .failure(NSError(
+            domain: "BrowserAutomation",
+            code: 500,
+            userInfo: [NSLocalizedDescriptionKey: "WebContent süreci sonlandı."]
+        )))
+        webView.reload()
     }
 }

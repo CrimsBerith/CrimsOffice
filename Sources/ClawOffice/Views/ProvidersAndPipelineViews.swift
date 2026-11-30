@@ -13,15 +13,15 @@ struct ProvidersSettingsView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .blue)
+            AmbientGlassBackdrop()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Image(systemName: "wand.and.stars").foregroundStyle(.blue).font(.title3)
+                            Image(systemName: "wand.and.stars").foregroundStyle(.secondary).font(.title3)
                             Text("Hızlı API Bağla (Tek Tıkla Otomatik Kurulum)").font(.headline)
                         }
-                        Text("Kilo Gateway, EVREN (`evren_llm_...`), OpenRouter (`sk-or-...`), Groq (`gsk_...`) veya NVIDIA NIM (`nvapi-...`) anahtarınızı yapıştırın — sağlayıcıyı tanır, EVREN şartlarını onaylar, modelleri çeker ve test eder.")
+                        Text("Claude (`sk-ant-...`), OpenAI (`sk-...`), Gemini (`AIza...`), EVREN (`evren_llm_...`), OpenRouter (`sk-or-...`), Kilo, Groq veya NVIDIA anahtarınızı yapıştırın — sağlayıcıyı tanır, protokolü seçer ve test eder.")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             SecureField("API anahtarınızı buraya yapıştırın...", text: $magicKey)
@@ -39,18 +39,17 @@ struct ProvidersSettingsView: View {
                             .disabled(isMagicRunning || magicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                         if !magicStatus.isEmpty {
-                            Text(magicStatus).font(.caption).foregroundStyle(.blue).textSelection(.enabled)
+                            Text(magicStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
                     .padding(16)
-                    .liquidGlassCard(cornerRadius: 18, tint: .accentColor)
+                    .liquidGlassCard(cornerRadius: 16)
 
                     HStack {
                         GlassSectionHeader(
                             title: "Kayıtlı API Sağlayıcıları",
                             subtitle: "API anahtarları macOS Keychain'de güvenle saklanır; diğer ayarlar 0600 izinli config-v4.json dosyasında tutulur.",
-                            systemImage: "key.horizontal.fill",
-                            tint: .blue
+                            systemImage: "key.horizontal.fill"
                         )
                         Spacer()
                         LiquidGlassContainer(spacing: 8) {
@@ -60,7 +59,7 @@ struct ProvidersSettingsView: View {
                                 }.liquidGlassButton(prominent: false)
                                 Button { showAdd = true } label: {
                                     Label("Özel API Ekle", systemImage: "plus.circle.fill")
-                                }.liquidGlassButton(prominent: false, tint: .blue)
+                                }.liquidGlassButton(prominent: false)
                             }
                         }
                     }
@@ -76,9 +75,67 @@ struct ProvidersSettingsView: View {
                             onTest: { run(prov.id) { await engine.testConnection(for: prov.id) } },
                             onEvrenTerms: { run(prov.id) { await engine.acceptEvrenTerms(for: prov.id) } },
                             onEvrenQuota: { run(prov.id) { await engine.checkEvrenQuota(for: prov.id) } },
-                            onDelete: prov.kind == .custom ? { engine.deleteProvider(id: prov.id) } : nil
+                            onDelete: prov.kind == .custom || prov.kind == .claude || prov.kind == .openai || prov.kind == .gemini ? { engine.deleteProvider(id: prov.id) } : nil
                         )
                     }
+
+                    // BudgetGuard + ZDR + Concurrency Panel
+                    VStack(alignment: .leading, spacing: 10) {
+                        GlassSectionHeader(
+                            title: "Bütçe Koruması, ZDR & Ağ Geçidi Sınırları",
+                            subtitle: "Görev/günlük harcama devre kesicisi, Zero Data Retention (OpenAI store:false · OpenRouter data_collection:deny) ve EVREN 4-slot kilidi.",
+                            systemImage: "shield.lefthalf.filled.badge.checkmark"
+                        )
+                        Toggle("Zero Data Retention (ZDR) Modu — Sunucu veri saklamayı kapat", isOn: Binding(
+                            get: { engine.enableZDR },
+                            set: { engine.enableZDR = $0; engine.budgetPolicy.enableZDR = $0; engine.saveConfig() }
+                        ))
+                        .controlSize(.small)
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Görev Üst Sınırı ($/task)").font(.caption2).foregroundStyle(.secondary)
+                                TextField("0.50", value: Binding(
+                                    get: { engine.budgetPolicy.maxTaskUSD },
+                                    set: { engine.budgetPolicy.maxTaskUSD = max(0.05, $0); engine.saveConfig() }
+                                ), format: .number.precision(.fractionLength(2)))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 90)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Günlük Üst Sınır ($/day)").font(.caption2).foregroundStyle(.secondary)
+                                TextField("5.00", value: Binding(
+                                    get: { engine.budgetPolicy.maxDailyUSD },
+                                    set: { engine.budgetPolicy.maxDailyUSD = max(0.25, $0); engine.saveConfig() }
+                                ), format: .number.precision(.fractionLength(2)))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 90)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Maks Tur/Görev").font(.caption2).foregroundStyle(.secondary)
+                                Stepper("\(engine.budgetPolicy.maxTurnsPerTask)", value: Binding(
+                                    get: { engine.budgetPolicy.maxTurnsPerTask },
+                                    set: { engine.budgetPolicy.maxTurnsPerTask = max(5, min(60, $0)); engine.saveConfig() }
+                                ), in: 5...60)
+                                .font(.caption.monospacedDigit())
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("EVREN Eşzamanlı Slot").font(.caption2).foregroundStyle(.secondary)
+                                Stepper("\(engine.evrenMaxConcurrency)/4", value: Binding(
+                                    get: { engine.evrenMaxConcurrency },
+                                    set: { engine.evrenMaxConcurrency = max(1, min(8, $0)); engine.saveConfig() }
+                                ), in: 1...8)
+                                .font(.caption.monospacedDigit())
+                            }
+                        }
+                        if !engine.budgetWarningMessage.isEmpty {
+                            Text(engine.budgetWarningMessage)
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(16)
+                    .liquidGlassCard(cornerRadius: 16)
                 }.padding(22)
             }
         }
@@ -113,6 +170,7 @@ struct ProviderCard: View {
     @State private var isDirty = false
     @State private var revealAPIKey = false
     @State private var validationError: String? = nil
+    @FocusState private var isAPIKeyFocused: Bool
 
     init(provider: APIProviderConfig, healthStatus: ProviderHealthStatus? = nil, isBusy: Bool, feedback: (Bool, String)?,
          onSave: @escaping (APIProviderConfig) -> Void, onFetch: @escaping () -> Void,
@@ -172,14 +230,36 @@ struct ProviderCard: View {
                         .liquidGlassCapsule(tint: termsOK ? .blue : .orange, interactive: false)
                 }
                 if let h = healthStatus {
-                    HStack(spacing: 4) {
-                        Circle().fill(h.isOnline ? Color.green : Color.red).frame(width: 6, height: 6)
-                        Text(h.statusMessage)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    let isAuthErr = !h.isOnline && (h.statusMessage.lowercased().contains("needsauth") || h.statusMessage.contains("401"))
+                    if isAuthErr {
+                        Button {
+                            if provider.kind == .evren {
+                                onEvrenTerms()
+                            } else {
+                                revealAPIKey = true
+                                isAPIKeyFocused = true
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                                Text(provider.kind == .evren ? "Yetki Gerekli · EVREN Onayla" : "Yetki Gerekli · Anahtarı Güncelle")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.orange)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .liquidGlassCapsule(tint: .orange, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        HStack(spacing: 4) {
+                            Circle().fill(h.isOnline ? Color.green : Color.red).frame(width: 6, height: 6)
+                            Text(h.statusMessage)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .liquidGlassCapsule(tint: h.isOnline ? .green : .red, interactive: false)
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .liquidGlassCapsule(tint: h.isOnline ? .green : .red, interactive: false)
                 }
                 Spacer()
                 if isBusy { ProgressView().controlSize(.small) }
@@ -216,6 +296,7 @@ struct ProviderCard: View {
                         }
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.callout, design: .monospaced))
+                        .focused($isAPIKeyFocused)
                         .onChange(of: draft.apiKey) { _, _ in isDirty = true }
 
                         Button { revealAPIKey.toggle() } label: {
@@ -339,11 +420,12 @@ struct ProviderCard: View {
 struct AddProviderSheet: View {
     @EnvironmentObject var engine: OfficeEngine
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var baseURL = "https://"
+    @State private var selectedKind: ProviderKind = .claude
+    @State private var name = "Claude (Anthropic)"
+    @State private var baseURL = "https://api.anthropic.com/v1"
     @State private var apiKey = ""
-    @State private var auth: AuthHeaderStyle = .bearer
-    @State private var model = ""
+    @State private var auth: AuthHeaderStyle = .xApiKey
+    @State private var model = "claude-sonnet-4-6"
 
     private var hasValidBaseURL: Bool {
         let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -356,10 +438,32 @@ struct AddProviderSheet: View {
         return true
     }
 
+    private func applyPreset(_ kind: ProviderKind) {
+        let p = APIProviderConfig.presetProvider(for: kind)
+        name = p.name
+        baseURL = p.baseURL
+        auth = p.authStyle
+        model = p.defaultModel
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Yeni Özel API Ekle").font(.title3.bold())
+            Text("Yeni Sağlayıcı / Bulut API Ekle").font(.title3.bold())
             Form {
+                Picker("Tür / Protokol", selection: $selectedKind) {
+                    Text("Claude (Anthropic /v1/messages)").tag(ProviderKind.claude)
+                    Text("OpenAI (/v1/responses)").tag(ProviderKind.openai)
+                    Text("Gemini (Google AI Native)").tag(ProviderKind.gemini)
+                    Text("OpenRouter").tag(ProviderKind.openRouter)
+                    Text("Kilo Gateway").tag(ProviderKind.kilo)
+                    Text("EVREN (SAYZEK)").tag(ProviderKind.evren)
+                    Text("Groq Cloud").tag(ProviderKind.groq)
+                    Text("NVIDIA NIM").tag(ProviderKind.nvidia)
+                    Text("Özel OpenAI-Uyumlu").tag(ProviderKind.custom)
+                }
+                .onChange(of: selectedKind) { _, next in
+                    applyPreset(next)
+                }
                 TextField("Ad", text: $name)
                 TextField("Base URL", text: $baseURL)
                 Picker("Auth", selection: $auth) { ForEach(AuthHeaderStyle.allCases) { s in Text(s.label).tag(s) } }
@@ -375,14 +479,15 @@ struct AddProviderSheet: View {
                         baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
                         apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
                         authStyle: auth,
-                        defaultModel: model.trimmingCharacters(in: .whitespacesAndNewlines)
+                        defaultModel: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                        kind: selectedKind
                     )
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!hasValidBaseURL || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(20).frame(width: 440, height: 340)
+        }.padding(20).frame(width: 460, height: 390)
     }
 }
 
@@ -399,14 +504,13 @@ struct MultiAgentTaskView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .indigo)
+            AmbientGlassBackdrop()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     GlassSectionHeader(
                         title: "Swarms Orkestrasyon & Çoklu Ajan Toplantısı",
                         subtitle: "Kalıcı Swarms çalışma zamanı (127.0.0.1:8765) ile çoklu ajan akışları, canlı tartışma veya otonom proje sprinti başlatın.",
-                        systemImage: "person.3.sequence.fill",
-                        tint: .indigo
+                        systemImage: "person.3.sequence.fill"
                     )
 
                     // Persistent Swarms Daemon Status Bar
@@ -462,12 +566,22 @@ struct MultiAgentTaskView: View {
 
                     RequestPipelineStripView()
 
-                    TextEditor(text: $goal)
-                        .font(.system(size: 13))
-                        .frame(height: 98)
-                        .scrollContentBackground(.hidden)
-                        .padding(10)
-                        .liquidGlassCard(cornerRadius: 14)
+                    ZStack(alignment: .topLeading) {
+                        if goal.isEmpty {
+                            Text("Çoklu ajan ekibi için görev hedefini yazın (ör: Projeyi mimari, güvenlik ve hız açısından incele ve düzelt)...")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary.opacity(0.72))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .allowsHitTesting(false)
+                        }
+                        TextEditor(text: $goal)
+                            .font(.system(size: 13))
+                            .frame(height: 98)
+                            .scrollContentBackground(.hidden)
+                            .padding(10)
+                    }
+                    .liquidGlassCard(cornerRadius: 14)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         LiquidGlassContainer(spacing: 8) {
@@ -812,7 +926,10 @@ struct ActivityLogView: View {
                 .replacingOccurrences(of: "\r\n", with: " ")
                 .replacingOccurrences(of: "\r", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
-            if let first = s.first, ["=", "+", "-", "@"].contains(first) {
+            let trimmedForFormula = s.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" })
+            if let first = trimmedForFormula.first, ["=", "+", "-", "@"].contains(first) {
+                s = "'" + s
+            } else if let rawFirst = s.first, ["\t", "\r"].contains(rawFirst) {
                 s = "'" + s
             }
             return s
@@ -834,7 +951,7 @@ struct ActivityLogView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .blue)
+            AmbientGlassBackdrop()
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
                     HStack {

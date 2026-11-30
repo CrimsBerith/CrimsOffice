@@ -268,12 +268,16 @@ enum ConnectorAndGitHubService {
     static func securityAuditMarkdown(content: String) -> SecurityAuditResult {
         let lower = content.lowercased()
         let criticalPatterns: [(pattern: String, label: String)] = [
-            (#"curl\s+[^|\n]+\|\s*(?:ba)?sh"#, "Pipe-to-shell kurulum (`curl | sh`) içeriyor"),
-            (#"wget\s+[^|\n]+\|\s*(?:ba)?sh"#, "Pipe-to-shell kurulum (`wget | sh`) içeriyor"),
+            (#"curl\s+[^|\n]+\|\s*(?:ba|z)?sh"#, "Pipe-to-shell kurulum (`curl | sh/zsh`) içeriyor"),
+            (#"wget\s+[^|\n]+\|\s*(?:ba|z)?sh"#, "Pipe-to-shell kurulum (`wget | sh/zsh`) içeriyor"),
+            (#"(?:curl|wget)\s+[^|\n]+\|\s*(?:python[23]?|node)\b"#, "Pipe-to-interpreter kurulum (`curl/wget | python/node`) içeriyor"),
+            (#"(?:ba|z)?sh\s+<\(\s*(?:curl|wget)"#, "Process substitution shell çalıştırma (`bash <(curl ...)`) içeriyor"),
             (#"rm\s+-rf\s+/(?:\s|$|\*)"#, "Yıkıcı kök dizin silme komutu içeriyor"),
             (#"rm\s+-rf\s+~/"#, "Ev dizini silme komutu içeriyor"),
-            (#"base64\s+-d[^\n]*\|\s*(?:ba)?sh"#, "Gizlenmiş (base64 decode) shell çalıştırma içeriyor"),
-            (#"eval\s*\(\s*(?:atob|buffer\.from)"#, "Gizlenmiş dinamik eval kodu içeriyor")
+            (#"base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba|z)?sh"#, "Gizlenmiş (base64 decode) shell çalıştırma içeriyor"),
+            (#"eval\s*\(\s*(?:atob|buffer\.from)"#, "Gizlenmiş dinamik eval kodu içeriyor"),
+            (#"\bsudo\s+"#, "Ayrıcalıklı `sudo` kullanımı içeriyor"),
+            (#"chmod\s+(?:-R\s+)?777\b"#, "Tehlikeli geniş dosya izni (`chmod 777`) içeriyor")
         ]
         var findings: [String] = []
         var critical = false
@@ -283,18 +287,8 @@ enum ConnectorAndGitHubService {
                 critical = true
             }
         }
-        let warnPatterns: [(String, String)] = [
-            ("sudo ", "Ayrıcalıklı `sudo` kullanımı içeriyor"),
-            ("chmod 777", "Geniş dosya izni (`chmod 777`) içeriyor")
-        ]
-        for (pat, label) in warnPatterns where lower.contains(pat) {
-            findings.append(label)
-        }
         if critical {
             return SecurityAuditResult(level: "RİSKLİ", findings: findings, isSafeToAutoInstall: false)
-        }
-        if !findings.isEmpty {
-            return SecurityAuditResult(level: "DİKKAT", findings: findings, isSafeToAutoInstall: true)
         }
         return SecurityAuditResult(level: "TEMİZ", findings: [], isSafeToAutoInstall: true)
     }
@@ -399,6 +393,10 @@ enum ConnectorAndGitHubService {
         sourceURL: String,
         openClawHome: String
     ) -> (succeeded: Bool, message: String, installedPath: String?) {
+        let tierGate = CapabilityBridgeService.evaluateSkillSecurity(markdown: rawMarkdown, sourceRepo: sourceURL)
+        guard tierGate.allowed else {
+            return (false, tierGate.blockReason ?? "⛔️ Güvenlik Kapısı: İndirilen skill engellendi.", nil)
+        }
         let audit = securityAuditMarkdown(content: rawMarkdown)
         guard audit.isSafeToAutoInstall else {
             return (false, "⛔️ Güvenlik engeli: İndirilen skill yüksek riskli kalıplar içerdiği için kurulmadı (\(audit.findings.joined(separator: "; "))).", nil)
@@ -415,7 +413,8 @@ enum ConnectorAndGitHubService {
                 openClawHome: openClawHome,
                 triggers: parsedMeta.triggers
             )
-            let warnNote = audit.level == "DİKKAT" ? "\n⚠️ Güvenlik Notu: \(audit.findings.joined(separator: "; "))" : ""
+            let mergedWarnings = tierGate.warnings + (audit.level == "DİKKAT" ? audit.findings : [])
+            let warnNote = mergedWarnings.isEmpty ? "" : "\n⚠️ Güvenlik Notu: \(mergedWarnings.joined(separator: "; "))"
             return (true, "✅ GitHub skill'i kuruldu ve etkinleştirildi: `\(parsedMeta.name)` → \(savedPath)\(warnNote)", savedPath)
         } catch {
             return (false, "Skill diske yazılamadı: \(error.localizedDescription)", nil)
@@ -505,8 +504,8 @@ enum ConnectorAndGitHubService {
             "için", "ve", "ile", "bir", "yeni", "skill", "connector", "aracı", "oluştur", "yap",
             "baglanti", "bağlantı", "api", "mcp", "server", "the", "for", "and", "with", "create", "new"
         ]
-        let lower = raw.lowercased()
-            .replacingOccurrences(of: "[^a-z0-9ğüşöçıİ_-]+", with: " ", options: .regularExpression)
+        let lower = raw.lowercased(with: Locale(identifier: "tr_TR"))
+            .replacingOccurrences(of: "[^a-z0-9ğüşöçı_-]+", with: " ", options: .regularExpression)
         return lower
             .split(separator: " ")
             .map(String.init)
@@ -556,11 +555,42 @@ enum ConnectorAndGitHubService {
             guard !baseCmd.isEmpty else {
                 return (false, "CLI köprüsü komutu tanımlı değil.", [])
             }
-            let full = cleanAction.isEmpty ? baseCmd : "\(baseCmd) \(cleanAction)"
-            let res = await PowerShellTools.runCommand(full, workspacePath: workspacePath, wrapWithRTK: false, timeoutSeconds: 45)
-            return (res.succeeded, res.output, [])
+            guard !PowerShellTools.isBlockedShellCommand(baseCmd) else {
+                return (false, "Güvenlik politikası gereği CLI köprüsü komutu engellendi.", [])
+            }
+            if !cleanAction.isEmpty && (cleanAction.contains(";") || cleanAction.contains("|") || cleanAction.contains("&") || cleanAction.contains("$(") || cleanAction.contains("`") || cleanAction.contains("\n")) {
+                return (false, "Güvenlik engeli: CLI aksiyonunda shell operatörü kullanılamaz.", [])
+            }
+            let argSuffix = connector.arguments.map { PowerShellTools.shellSingleQuoted($0) }.joined(separator: " ")
+            var full = argSuffix.isEmpty ? baseCmd : "\(baseCmd) \(argSuffix)"
+            if !cleanAction.isEmpty {
+                let actionTokens = cleanAction.split(whereSeparator: { $0.isWhitespace }).map { PowerShellTools.shellSingleQuoted(String($0)) }.joined(separator: " ")
+                full += " " + actionTokens
+            }
+            guard !PowerShellTools.isBlockedShellCommand(full) else {
+                return (false, "Güvenlik politikası gereği birleşik CLI komutu engellendi.", [])
+            }
+            let extraEnv = safeSecretEnvironment(for: connector)
+            let procRes = await runBoundedSubprocess(
+                executablePath: "/bin/zsh",
+                arguments: ["-c", full],
+                currentDirectory: workspacePath,
+                extraEnv: extraEnv,
+                timeoutSeconds: 45
+            )
+            let out = String(decoding: procRes.stdout, as: UTF8.self)
+            let err = String(decoding: procRes.stderr, as: UTF8.self)
+            let combined = err.isEmpty ? out : (out.isEmpty ? err : out + "\n" + err)
+            return (procRes.exitCode == 0 && !procRes.timedOut, combined, [])
         case .browserFlow:
-            return (false, "'\(connector.name)' tarayıcı tabanlı bir akıştır; doğrudan `\(connector.endpointOrCommand)` üzerinden açılabilir.", [])
+            let targetStr = connector.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: targetStr) {
+                let check = BrowserAutomationService.validateBrowserURL(url, allowLocalNetwork: true)
+                if !check.allowed {
+                    return (false, check.reason ?? "Güvenlik engeli: Geçersiz tarayıcı akışı URL'si.", [])
+                }
+            }
+            return (false, "'\(connector.name)' tarayıcı tabanlı bir akıştır; doğrudan `\(targetStr)` üzerinden açılabilir.", [])
         }
     }
 
@@ -575,8 +605,30 @@ enum ConnectorAndGitHubService {
                 clipOutput: true
             )
             if res.succeeded {
-                let finalTools = res.parsedTools.isEmpty ? connector.discoveredTools : res.parsedTools
-                return (true, finalTools, "MCP bağlantısı doğrulandı (\(finalTools.count) araç)")
+                var finalTools = res.parsedTools.isEmpty ? connector.discoveredTools : res.parsedTools
+                // SEP-2640 Skills over MCP: probe prompts/list & resources/list when supported
+                async let promptsRes = executeConnectorActionDetailed(
+                    connector: connector, action: "prompts/list", argumentsJSON: "{}", workspacePath: workspacePath, clipOutput: true
+                )
+                async let resourcesRes = executeConnectorActionDetailed(
+                    connector: connector, action: "resources/list", argumentsJSON: "{}", workspacePath: workspacePath, clipOutput: true
+                )
+                let (pRes, rRes) = await (promptsRes, resourcesRes)
+                var sepCount = 0
+                if pRes.succeeded {
+                    for s in pRes.parsedTools where !finalTools.contains(where: { $0.name == s.name }) {
+                        finalTools.append(s)
+                        sepCount += 1
+                    }
+                }
+                if rRes.succeeded {
+                    for s in rRes.parsedTools where !finalTools.contains(where: { $0.name == s.name }) {
+                        finalTools.append(s)
+                        sepCount += 1
+                    }
+                }
+                let sepNote = sepCount > 0 ? " + \(sepCount) MCP Skill/Prompt" : ""
+                return (true, finalTools, "MCP bağlantısı doğrulandı (\(finalTools.count) araç\(sepNote))")
             }
             return (false, connector.discoveredTools, res.output)
         case .restAPI:
@@ -635,13 +687,10 @@ enum ConnectorAndGitHubService {
         guard safety.allowed else {
             return (false, safety.reason ?? "Güvenlik engeli.")
         }
-        // Fail closed if base endpoint has no valid host; never leak connector secret to an arbitrary URL override.
-        guard let baseHost = URL(string: baseStr)?.host?.lowercased(), !baseHost.isEmpty else {
-            return (false, "Güvenlik engeli: '\(connector.name)' temel endpoint adresi geçerli bir alan adı içermiyor.")
-        }
-        if let targetHost = targetURL.host?.lowercased(),
-           baseHost != targetHost && !targetHost.hasSuffix("." + baseHost) {
-            return (false, "Güvenlik engeli: '\(connector.name)' anahtarı yalnızca `\(baseHost)` alan adına gönderilebilir (hedef: `\(targetHost)`).")
+        // Fail closed if base endpoint has no valid host or scheme/port/host mismatches (prevent cross-scheme/port downgrade or secret leak).
+        guard let baseURL = URL(string: baseStr),
+              isSameOriginOrSubdomain(base: baseURL, target: targetURL) else {
+            return (false, "Güvenlik engeli: '\(connector.name)' anahtarı yalnızca `\(baseStr)` kaynak scheme/port/alan adına gönderilebilir (hedef: `\(fullURLString)`).")
         }
 
         var req = URLRequest(url: targetURL, timeoutInterval: 25)
@@ -736,16 +785,21 @@ enum ConnectorAndGitHubService {
             let sid = initRes.nextSession
             _ = try? await sendRPC(method: "notifications/initialized", params: [:], id: nil, sessionId: sid)
 
-            let isToolsList = action.isEmpty || action.lowercased() == "tools/list" || action.lowercased() == "list"
+            let lowerAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isListMethod = lowerAction.isEmpty || lowerAction == "tools/list" || lowerAction == "list" || lowerAction == "prompts/list" || lowerAction == "resources/list"
             let res: (status: Int, body: String, nextSession: String?)
-            if isToolsList {
+            if lowerAction == "prompts/list" {
+                res = try await sendRPC(method: "prompts/list", params: [:], id: 2, sessionId: sid)
+            } else if lowerAction == "resources/list" {
+                res = try await sendRPC(method: "resources/list", params: [:], id: 2, sessionId: sid)
+            } else if isListMethod {
                 res = try await sendRPC(method: "tools/list", params: [:], id: 2, sessionId: sid)
             } else {
                 let parsedArgs = parseJSONDict(argumentsJSON) ?? [:]
                 res = try await sendRPC(method: "tools/call", params: ["name": action, "arguments": parsedArgs], id: 2, sessionId: sid)
             }
             let ok = (200...299).contains(res.status) && !hasJSONRPCError(res.body)
-            let tools = (ok && isToolsList) ? parseMCPToolsList(from: res.body) : []
+            let tools = (ok && isListMethod) ? parseMCPToolsList(from: res.body) : []
             let bodyOut = (clipOutput && res.body.count > 10000) ? String(res.body.prefix(10000)) + "\n... [kısaltıldı]" : res.body
             return (ok, "[\(connector.name) · MCP HTTP \(res.status)]\n\(bodyOut)", tools)
         } catch {
@@ -799,11 +853,10 @@ enum ConnectorAndGitHubService {
         let inputLines = s1 + "\n" + sNotif + "\n" + s2 + "\n"
         let argSuffix = connector.arguments.map { PowerShellTools.shellSingleQuoted($0) }.joined(separator: " ")
         let fullShell = argSuffix.isEmpty ? cmdLine : "\(cmdLine) \(argSuffix)"
-        var extraEnv: [String: String] = [:]
-        let secret = connector.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !secret.isEmpty && !connector.secretEnvName.isEmpty {
-            extraEnv[connector.secretEnvName] = secret
+        if PowerShellTools.isBlockedShellCommand(fullShell) {
+            return (false, "Güvenlik politikası gereği birleşik MCP stdio komutu engellendi.", [])
         }
+        let extraEnv = safeSecretEnvironment(for: connector)
 
         let procRes = await runBoundedSubprocess(
             executablePath: "/bin/zsh",
@@ -873,15 +926,33 @@ enum ConnectorAndGitHubService {
         }
         guard let data = jsonCandidate.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let result = root["result"] as? [String: Any],
-              let tools = result["tools"] as? [[String: Any]] else {
+              let result = root["result"] as? [String: Any] else {
             return []
         }
-        return tools.compactMap { t in
-            guard let name = t["name"] as? String else { return nil }
-            let desc = (t["description"] as? String) ?? ""
-            return ConnectorToolSpec(name: name, description: desc)
+        if let tools = result["tools"] as? [[String: Any]] {
+            return tools.compactMap { t in
+                guard let name = t["name"] as? String else { return nil }
+                return ConnectorToolSpec(name: name, description: (t["description"] as? String) ?? "")
+            }
         }
+        if let prompts = result["prompts"] as? [[String: Any]] {
+            return prompts.compactMap { p in
+                guard let name = p["name"] as? String else { return nil }
+                let desc = (p["description"] as? String) ?? "MCP Prompt Skill"
+                return ConnectorToolSpec(name: "prompt:\(name)", description: desc)
+            }
+        }
+        if let resources = result["resources"] as? [[String: Any]] {
+            return resources.compactMap { r in
+                guard let uri = r["uri"] as? String else { return nil }
+                let low = uri.lowercased()
+                let name = (r["name"] as? String) ?? uri
+                guard low.contains("skill") || low.hasSuffix(".md") else { return nil }
+                let desc = (r["description"] as? String) ?? "MCP Resource Skill (\(uri))"
+                return ConnectorToolSpec(name: "resource:\(name)", description: desc)
+            }
+        }
+        return []
     }
 
     // MARK: - Helpers
@@ -922,6 +993,17 @@ enum ConnectorAndGitHubService {
                 var outData = Data()
                 var errData = Data()
 
+                let lock = NSLock()
+                var exited = false
+                let exitSemaphore = DispatchSemaphore(value: 0)
+                p.terminationHandler = { _ in
+                    lock.lock()
+                    let shouldSignal = !exited
+                    exited = true
+                    lock.unlock()
+                    if shouldSignal { exitSemaphore.signal() }
+                }
+
                 do {
                     try p.run()
                 } catch {
@@ -949,13 +1031,9 @@ enum ConnectorAndGitHubService {
                     try? inPipe.fileHandleForWriting.close()
                 }
 
-                var timedOut = false
-                let deadline = Date().addingTimeInterval(timeoutSeconds)
-                while p.isRunning && Date() < deadline {
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
+                let waitResult = exitSemaphore.wait(timeout: .now() + max(0.2, timeoutSeconds))
+                let timedOut = (waitResult == .timedOut) || Task.isCancelled
                 if p.isRunning {
-                    timedOut = true
                     PowerShellTools.killProcessTree(pid: p.processIdentifier)
                     p.waitUntilExit()
                 }
@@ -1013,19 +1091,84 @@ enum ConnectorAndGitHubService {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func extractSSEJSONPayload(_ raw: String) -> String? {
+    static func extractSSEJSONPayload(_ raw: String) -> String? {
         let lines = raw.components(separatedBy: .newlines)
-        var lastData: String? = nil
-        for ln in lines {
-            let t = ln.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("data:") {
-                let body = String(t.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                if !body.isEmpty && body != "[DONE]" {
-                    lastData = body
+        var currentEventData: [String] = []
+        var fallbackData: String? = nil
+        var preferredRPCData: String? = nil
+
+        func flushEvent() {
+            guard !currentEventData.isEmpty else { return }
+            let joined = currentEventData.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            currentEventData.removeAll(keepingCapacity: true)
+            guard !joined.isEmpty, joined != "[DONE]" else { return }
+            if let data = joined.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if obj["result"] != nil || obj["error"] != nil || obj["jsonrpc"] != nil {
+                    preferredRPCData = joined
+                    return
                 }
             }
+            fallbackData = joined
         }
-        return lastData
+
+        for ln in lines {
+            let t = ln.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty {
+                flushEvent()
+                continue
+            }
+            if t.hasPrefix("data:") {
+                let body = String(t.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                currentEventData.append(body)
+            }
+        }
+        flushEvent()
+        return preferredRPCData ?? fallbackData
+    }
+
+    private static func isSafeEnvVarName(_ raw: String) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              name.range(of: #"^[A-Za-z_][A-Za-z0-9_]*$"#, options: .regularExpression) != nil else {
+            return false
+        }
+        let upper = name.uppercased()
+        if upper.hasPrefix("DYLD_") || upper.hasPrefix("LD_") { return false }
+        let blocked: Set<String> = [
+            "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "PWD",
+            "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "FPATH", "PYTHONPATH",
+            "NODE_OPTIONS", "PERL5OPT", "RUBYOPT"
+        ]
+        return !blocked.contains(upper)
+    }
+
+    private static func safeSecretEnvironment(for connector: ServiceConnector) -> [String: String] {
+        let secret = connector.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let envName = connector.secretEnvName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !secret.isEmpty, isSafeEnvVarName(envName) else { return [:] }
+        return [envName: secret]
+    }
+
+    private static func effectivePort(for url: URL) -> Int? {
+        if let p = url.port { return p }
+        switch url.scheme?.lowercased() {
+        case "https", "wss": return 443
+        case "http", "ws": return 80
+        default: return nil
+        }
+    }
+
+    static func isSameOriginOrSubdomain(base: URL, target: URL) -> Bool {
+        guard let baseScheme = base.scheme?.lowercased(),
+              let targetScheme = target.scheme?.lowercased(),
+              baseScheme == targetScheme,
+              let baseHost = base.host?.lowercased(), !baseHost.isEmpty,
+              let targetHost = target.host?.lowercased(), !targetHost.isEmpty,
+              effectivePort(for: base) == effectivePort(for: target) else {
+            return false
+        }
+        return baseHost == targetHost || targetHost.hasSuffix("." + baseHost)
     }
 
     private static func parseJSONDict(_ raw: String) -> [String: Any]? {
@@ -1064,9 +1207,9 @@ enum ConnectorAndGitHubService {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            if let origHost = task.originalRequest?.url?.host?.lowercased(),
-               let nextHost = request.url?.host?.lowercased(),
-               origHost == nextHost || nextHost.hasSuffix("." + origHost) {
+            if let origURL = task.originalRequest?.url,
+               let nextURL = request.url,
+               ConnectorAndGitHubService.isSameOriginOrSubdomain(base: origURL, target: nextURL) {
                 completionHandler(request)
             } else {
                 completionHandler(nil)
@@ -1074,12 +1217,41 @@ enum ConnectorAndGitHubService {
         }
     }
 
-    private static func hasJSONRPCError(_ raw: String) -> Bool {
-        var jsonCandidate = raw
-        if let firstBrace = raw.firstIndex(of: "{") {
-            jsonCandidate = String(raw[firstBrace...])
+    static func hasJSONRPCError(_ raw: String) -> Bool {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var startIdx: String.Index? = nil
+        var firstObject: String? = nil
+
+        for idx in raw.indices {
+            let ch = raw[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+                continue
+            }
+            if ch == "\"" {
+                inString = true
+            } else if ch == "{" {
+                if depth == 0 { startIdx = idx }
+                depth += 1
+            } else if ch == "}" && depth > 0 {
+                depth -= 1
+                if depth == 0, let s = startIdx {
+                    firstObject = String(raw[s...idx])
+                    break
+                }
+            }
         }
-        guard let data = jsonCandidate.data(using: .utf8),
+
+        guard let firstObject,
+              let data = firstObject.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let errVal = obj["error"] else {
             return false

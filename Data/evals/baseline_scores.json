@@ -1,0 +1,1116 @@
+{
+  "mode": "baseline",
+  "total_tasks": 150,
+  "passed": 0,
+  "pass_rate": 0.0,
+  "duration_seconds": 16.33,
+  "anti_contamination": {
+    "checked": true,
+    "overlap_count": 0,
+    "heldout_count": 150
+  },
+  "categories": {
+    "bug_repair": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "cloud_wire_adapters": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "hybrid_rag_routing": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "multi_agent_coordination": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "prompt_cache_media": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "python_algorithms": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "security_guard": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "swift_synthesis": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "tool_calling_xml": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    },
+    "turkish_architecture": {
+      "passed": 0,
+      "total": 15,
+      "rate": 0.0
+    }
+  },
+  "details": [
+    {
+      "id": "swift_01",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmp6k240ljd/check.swift:4:8: error: cannot find 'rleEncode' in scope\n2 | // baseline stub swift_01\n3 | func placeholder() {}\n4 | assert(rleEncode(\"aaabbc\") == \"a3b2c1\"); assert(rleEncode(\"\") ",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_02",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmph3yp6qi7/check.swift:4:8: error: cannot find 'isBalanced' in scope\n2 | // baseline stub swift_02\n3 | func placeholder() {}\n4 | assert(isBalanced(\"({[]})\")); assert(!isBalanced(\"([)]\")); as",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_03",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpjoefy0dl/check.swift:4:8: error: cannot find 'topK' in scope\n2 | // baseline stub swift_03\n3 | func placeholder() {}\n4 | assert(topK([1,1,1,2,2,3], 2) == [1,2]); assert(topK([5,4,5,4], 1) ",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_04",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpwm2600wa/check.swift:4:8: error: cannot find 'mergeIntervals' in scope\n2 | // baseline stub swift_04\n3 | func placeholder() {}\n4 | assert(mergeIntervals([[1,3],[2,6],[8,10],[15,18]]) == [[",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_05",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpszeitt5l/check.swift:4:8: error: cannot find 'compareSemver' in scope\n2 | // baseline stub swift_05\n3 | func placeholder() {}\n4 | assert(compareSemver(\"1.10.0\", \"1.2.9\") == 1); assert(comp",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_06",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmp2q7b2e9r/check.swift:4:37: error: cannot find 'utf8SafeTruncate' in scope\n2 | // baseline stub swift_06\n3 | func placeholder() {}\n4 | let raw = Array(\"AŞ\".utf8); assert(utf8SafeTruncate(ra",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_07",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpc30eoey0/check.swift:4:8: error: cannot find 'firstJSONObject' in scope\n2 | // baseline stub swift_07\n3 | func placeholder() {}\n4 | assert(firstJSONObject(in: \"noise {\\\"a\\\":\\\"}\\\"}{\\\"b\\\":2}",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_08",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpdhtvazeq/check.swift:4:8: error: cannot find 'fnv1a64' in scope\n2 | // baseline stub swift_08\n3 | func placeholder() {}\n4 | assert(fnv1a64(\"ClawOffice\") == fnv1a64(\"ClawOffice\")); assert(f",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_09",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmp2knt40id/check.swift:4:9: error: cannot find 'isInsideRoot' in scope\n2 | // baseline stub swift_09\n3 | func placeholder() {}\n4 | assert(!isInsideRoot(\"/tmp/ws_evil/a\", root: \"/tmp/ws\")); a",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_10",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpf9daosu4/check.swift:4:8: error: cannot find 'topoSort' in scope\n2 | // baseline stub swift_10\n3 | func placeholder() {}\n4 | assert(topoSort(nodes: [\"A\",\"B\",\"C\"], edges: [(\"A\",\"B\"),(\"B\",\"C",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_11",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpn6q85cdj/check.swift:4:8: error: cannot find 'ewma' in scope\n2 | // baseline stub swift_11\n3 | func placeholder() {}\n4 | assert(ewma(prev: 0, sample: 200, alpha: 0.25) == 200); assert(abs(",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_12",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpcaivcjtj/check.swift:4:12: error: cannot find 'decodeF16Bits' in scope\n2 | // baseline stub swift_12\n3 | func placeholder() {}\n4 | assert(abs(decodeF16Bits(0x3C00) - 1.0) < 1e-5); assert(a",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_13",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpzzwjnw0r/check.swift:4:9: error: cannot find 'shouldAllowSwitch' in scope\n2 | // baseline stub swift_13\n3 | func placeholder() {}\n4 | assert(!shouldAllowSwitch(last: 100, now: 180, scoreGa",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_14",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmpb1har5sd/check.swift:4:8: error: cannot find 'appendRing' in scope\n2 | // baseline stub swift_14\n3 | func placeholder() {}\n4 | assert(appendRing([\"a\",\"b\",\"c\"], item: \"d\", maxCount: 3) == [",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_15",
+      "category": "swift_synthesis",
+      "passed": false,
+      "note": "/var/folders/84/dckp69053f35j6myyh5d025r0000gn/T/tmp81tr8h34/check.swift:4:12: error: cannot find 'cacheHitPercent' in scope\n2 | // baseline stub swift_15\n3 | func placeholder() {}\n4 | assert(abs(cacheHitPercent(cached: 750, totalInput: 100",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_01",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'LRUCache' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_02",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'parse_sse_events' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_03",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'tr_trigrams' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_04",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'rrf_fuse' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_05",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'SlidingWindow' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_06",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'sh_quote' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_07",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'conflicts' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_08",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'verify_bearer' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_09",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'cosine_sim' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_10",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'valid_patch_hunk' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_11",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'weighted_rrf' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_12",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'coerce_int_arg' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_13",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'has_cycle' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_14",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'intersect_intervals' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_15",
+      "category": "python_algorithms",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nNameError: name 'backoff_delay' is not defined\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_01",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_02",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_03",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Swift/arm64e-apple-macos.swiftinterface:18552: Fatal error: Range requires lowerBound <= upperBound\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_04",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_05",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_06",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_07",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_08",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_09",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 4, in <module>\n  File \"/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/asyncio/run",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_10",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_11",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_12",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_13",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_14",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_15",
+      "category": "bug_repair",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_01",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_02",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_03",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_04",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_05",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_06",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_07",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_08",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_09",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_10",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_11",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_12",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_13",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_14",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_15",
+      "category": "tool_calling_xml",
+      "passed": false,
+      "note": "regex mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_01",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_02",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_03",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_04",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_05",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_06",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_07",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_08",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_09",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_10",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_11",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_12",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_13",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_14",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_15",
+      "category": "security_guard",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_01",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_02",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_03",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_04",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_05",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_06",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_07",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_08",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_09",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_10",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_11",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_12",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_13",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_14",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_15",
+      "category": "turkish_architecture",
+      "passed": false,
+      "note": "Missing valid Mermaid v12 header",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_01",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_02",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_03",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_04",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_05",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_06",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_07",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_08",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_09",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_10",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_11",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_12",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_13",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_14",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_15",
+      "category": "multi_agent_coordination",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_01",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_02",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_03",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_04",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_05",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_06",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_07",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_08",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_09",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_10",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_11",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_12",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_13",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_14",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_15",
+      "category": "cloud_wire_adapters",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_01",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_02",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_03",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_04",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_05",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_06",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_07",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_08",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_09",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nKeyError: 'license'\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_10",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_11",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_12",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_13",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_14",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "policy violated",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_15",
+      "category": "prompt_cache_media",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_01",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_02",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_03",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_04",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_05",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_06",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\n  File \"<string>\", line 1, in query_sidecar_safe\nConnectionRefusedError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_07",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_08",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_09",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_10",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_11",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_12",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_13",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "Traceback (most recent call last):\n  File \"<string>\", line 2, in <module>\nAssertionError\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_14",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "check_bin/check.swift:3: Assertion failed\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_15",
+      "category": "hybrid_rag_routing",
+      "passed": false,
+      "note": "contract mismatch",
+      "corpus_hit": true
+    }
+  ]
+}

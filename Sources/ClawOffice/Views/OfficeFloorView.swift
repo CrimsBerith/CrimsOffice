@@ -13,6 +13,7 @@ struct OfficeFloorView: View {
     @State private var showEditsPopover = false
     @State private var selectedEditForDiffId: UUID? = nil
     @State private var cachedDiffPreview: (id: UUID, lines: [String])? = nil
+    @State private var showProvidersPopover = false
     @State private var workspaceVerifyStatus: String = ""
     @State private var isRunningQuickVerify = false
     @State private var walkDestinationMarker: (point: CGPoint, accentHex: String, id: UUID)? = nil
@@ -71,20 +72,14 @@ struct OfficeFloorView: View {
                         flyingPacketsLayer(size: geo.size)
                         agentsLayer(size: geo.size)
 
-                        // Sağ üstte yüzen cam Aktif Görev Planı kartı (tam geo.size içine sabitlenmiş)
+                        // Sağ üstte yüzen cam Aktif Görev Planı kartı (saf Liquid Glass, ekstra opak dolgusuz)
                         if !engine.planTasks.isEmpty {
                             VStack {
                                 HStack {
                                     Spacer()
                                     planBoardOverlay
-                                        .padding(2)
                                         .frame(width: min(258, max(200, geo.size.width * 0.34)))
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .fill(Color(red: 0.07, green: 0.10, blue: 0.16).opacity(colorScheme == .dark ? 0.78 : 0.45))
-                                        )
-                                        .liquidGlassCard(cornerRadius: 16, tint: .blue, interactive: false)
-                                        .shadow(color: Color.black.opacity(0.35), radius: 14, y: 5)
+                                        .liquidGlassCard(cornerRadius: 16, interactive: false)
                                 }
                                 Spacer()
                             }
@@ -101,7 +96,7 @@ struct OfficeFloorView: View {
                     dialogueFeedOverlay
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .liquidGlassBar(tint: .teal)
+                        .liquidGlassBar()
                 }
                 Divider()
                 quickBar
@@ -135,6 +130,13 @@ struct OfficeFloorView: View {
 
                 Menu {
                     Button {
+                        pendingSystemAction = .selfRebuild
+                    } label: {
+                        Label("Kendini Derle ve Yeniden Başlat (Self-Rebuild)", systemImage: "hammer.circle")
+                    }
+                    .disabled(engine.isSelfRebuilding || engine.isRunningPipeline)
+
+                    Button {
                         pendingSystemAction = .restartApp
                     } label: {
                         Label("Yeniden Başlat (Restart)", systemImage: "arrow.clockwise")
@@ -154,9 +156,9 @@ struct OfficeFloorView: View {
                 }
 
                 Button { engine.recallAllAgentsToDesks() } label: {
-                    Label("Masalara Çağır", systemImage: "arrow.uturn.backward.circle")
-                            .accessibilityLabel("Tüm Ajanları Masalarına Çağır")
-                            .accessibilityHint("Dağınık haldeki tüm sanal ajanları başlangıç konumlarına döndürür")
+                    Label("Düğümleri Hizala", systemImage: "rectangle.3.group")
+                            .accessibilityLabel("Tüm AI Ajan Düğümlerini Hizala")
+                            .accessibilityHint("Tüm ajan düğümlerini kendi compute pod konumlarına döndürür")
                 }
 
                 Button { withAnimation { showInspector.toggle() } } label: {
@@ -195,253 +197,201 @@ struct OfficeFloorView: View {
     }
 
     private var topHUD: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Satır 1: Stüdyo durumu + Workspace + Kod Yazma / Build Gate / Düzenlemeler / Git + Sağlayıcılar
-            ScrollView(.horizontal, showsIndicators: false) {
-                LiquidGlassContainer(spacing: 6) {
-                    HStack(spacing: 6) {
-                        HStack(spacing: 6) {
-                            CrimsBrandLogoView(size: 15)
-                            Circle()
-                                .fill(engine.activeBusyCount > 0 ? Color.green : Color(hex: "#E11D48"))
-                                .frame(width: 7, height: 7)
-                                .shadow(color: (engine.activeBusyCount > 0 ? Color.green : Color(hex: "#E11D48")).opacity(0.7), radius: 4)
-                            Text(engine.isRunningPipeline ? engine.pipelineStatusText : (engine.activeBusyCount > 0 ? "\(engine.activeBusyCount) Ajan Aktif" : "Crims Studio"))
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 9).padding(.vertical, 4.5)
-                        .liquidGlassCapsule(tint: engine.activeBusyCount > 0 ? .green : Color(hex: "#E11D48"), interactive: false)
-
-                        Button {
-                            showWorkspacePopover.toggle()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.cyan)
-                                Text("/\(URL(fileURLWithPath: engine.workspacePath).lastPathComponent)")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .blue, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Aktif proje klasörü: \(engine.workspacePath) (Değiştir / Build & Test)")
-                        .popover(isPresented: $showWorkspacePopover, arrowEdge: .bottom) {
-                            workspacePopoverContent
-                        }
-
-                        Button {
-                            engine.allowFileWrites.toggle()
-                            engine.saveConfig()
-                        } label: {
-                            statusPill("Kod Yazma", active: engine.allowFileWrites, color: .green)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Ajanların dosya yazma/yamalama yetkisini aç/kapat")
-
-                        Button {
-                            engine.autoVerifyBuild.toggle()
-                            engine.saveConfig()
-                        } label: {
-                            statusPill("Build Gate", active: engine.autoVerifyBuild, color: .green)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Kod düzenlemesi sonrası otomatik derleme/test doğrulamasını aç/kapat")
-
-                        if !engine.fileEdits.isEmpty {
-                            let activeEditCount = engine.fileEdits.filter { !$0.rolledBack }.count
-                            Button {
-                                if selectedEditForDiffId == nil { selectedEditForDiffId = engine.fileEdits.first?.id }
-                                showEditsPopover.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Circle().fill(Color.orange).frame(width: 6, height: 6)
-                                    Text("\(activeEditCount) Düzenleme")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                .padding(.horizontal, 8).padding(.vertical, 4.5)
-                                .liquidGlassCapsule(tint: .orange, interactive: false)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Ajanların yaptığı kod düzenlemelerini, diff ve geri alma (rollback) seçeneklerini incele")
-                            .popover(isPresented: $showEditsPopover, arrowEdge: .bottom) {
-                                editsRollbackPopoverContent
-                            }
-                        }
-
-                        if let git = engine.gitBranchSummary {
-                            statusPill("\(git.branch)\(git.dirtyCount > 0 ? " (\(git.dirtyCount))" : "")", active: true, color: git.dirtyCount > 0 ? .yellow : .mint)
-                        }
-
-                        ForEach(engine.providers.filter { $0.isEnabled }) { p in
-                            let health = engine.providerStatuses[p.id]
-                            let tintCol: Color = health != nil ? (health!.isOnline ? .green : .red) : (p.isConfigured ? .blue : .gray)
-                            Button {
-                                engine.checkProvidersHealth()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(tintCol)
-                                        .frame(width: 6.5, height: 6.5)
-                                    Text(p.name).font(.system(size: 10, weight: .medium))
-                                    if let h = health, h.isOnline && h.latencyMs > 0 {
-                                        Text("\(h.latencyMs)ms")
-                                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.horizontal, 8).padding(.vertical, 4.5)
-                                .liquidGlassCapsule(tint: tintCol, interactive: false)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Sağlık kontrolü: \(health?.statusMessage ?? "Tıkla ve test et")")
-                        }
-
-                        Button {
-                            _ = engine.rebalanceAgentsToHealthyProviders()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.mint)
-                                Text("Modelleri Dengele")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .mint, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Tüm ajanları sağlıklı ve birbirinden farklı modeller/sağlayıcılar üzerine dengeler")
+        ScrollView(.horizontal, showsIndicators: false) {
+            LiquidGlassContainer(spacing: 5) {
+                HStack(spacing: 5) {
+                    HStack(spacing: 5) {
+                        CrimsBrandLogoView(size: 13)
+                        Circle()
+                            .fill(engine.activeBusyCount > 0 ? Color.green : Color(hex: "#64748B"))
+                            .frame(width: 6, height: 6)
+                        Text(engine.isRunningPipeline ? engine.pipelineStatusText : (engine.activeBusyCount > 0 ? "\(engine.activeBusyCount) Aktif" : "Crims Studio"))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
                     }
-                }
-            }
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .liquidGlassCapsule(interactive: false)
 
-            // Satır 2: OpenClaw WS + Ekip Sohbeti + Sahil Stüdyo + Yürüt + Masalara + Sistem Durumu
-            ScrollView(.horizontal, showsIndicators: false) {
-                LiquidGlassContainer(spacing: 6) {
-                    HStack(spacing: 6) {
-                        Button {
-                            engine.requestedSectionRawValue = AppSection.openClawHub.rawValue
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(engine.openClawGatewaySnap.gatewayOnline ? Color.green : (engine.openClawGatewaySnap.cliInstalled ? Color.orange : Color.gray))
-                                    .frame(width: 6, height: 6)
-                                Text(engine.openClawGatewaySnap.gatewayOnline ? "OpenClaw WS" : "OpenClaw Hub")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: engine.openClawGatewaySnap.gatewayOnline ? .teal : .indigo, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("OpenClaw Gateway, Kanallar, Cron ve Maliyet/Güvenlik Panosu")
-
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showDialogueFeed.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bubble.left.and.bubble.right.fill")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(showDialogueFeed ? .cyan : .secondary)
-                                Text("Ekip Sohbeti (\(engine.officeDialogues.count))")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: showDialogueFeed ? .teal : nil, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Ajanların birbirleriyle konuşma akışını göster/gizle")
-
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                engine.useIllustratedFloorBackdrop.toggle()
-                                engine.saveConfig()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: engine.useIllustratedFloorBackdrop ? "sun.max.fill" : "square.grid.2x2")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(engine.useIllustratedFloorBackdrop ? .cyan : .secondary)
-                                Text(engine.useIllustratedFloorBackdrop ? "Sahil Stüdyo" : "Minimal Cam")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: engine.useIllustratedFloorBackdrop ? .cyan : nil, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("İzometrik Sahil Stüdyosu zeminini aç/kapat")
-
-                        Button {
-                            engine.tickAmbientOffice(forceStroll: true)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "figure.walk")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.cyan)
-                                Text("Yürüt")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .blue, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Stüdyoda canlı yürüyüş başlat (Zeminde herhangi bir noktaya da tıklayabilirsiniz)")
-
-                        Button {
-                            engine.recallAllAgentsToDesks()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.uturn.left.circle.fill")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
-                                Text("Masalara")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: nil, interactive: false)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Tüm ekibi kendi çalışma masasına geri yürüt")
-
+                    Button {
+                        showWorkspacePopover.toggle()
+                    } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                                .foregroundStyle(.blue)
-                                .font(.system(size: 9.5))
-                            Text(engine.lastFailoverNotice.isEmpty ? "Devralma: Aktif\(engine.failoverEventCount > 0 ? " (\(engine.failoverEventCount))" : "")" : "🔄 \(engine.lastFailoverNotice)")
-                                .font(.system(size: 10, weight: .semibold))
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Text("/\(URL(fileURLWithPath: engine.workspacePath).lastPathComponent)")
+                                .font(.system(size: 10, weight: .medium))
                                 .lineLimit(1)
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 4.5)
-                        .liquidGlassCapsule(tint: engine.lastFailoverNotice.isEmpty ? .blue : .orange, interactive: false)
-                        .help("Model dolu, kotada veya zaman aşımında sıradaki model/sağlayıcı görevi otomatik devralır.")
-
-                        if engine.cavemanMode != .off {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bolt.shield.fill").foregroundStyle(.yellow).font(.system(size: 9.5))
-                                Text("Caveman \(engine.cavemanMode.rawValue)")
-                                    .font(.system(size: 10, weight: .semibold))
+                            if let git = engine.gitBranchSummary {
+                                Text("· \(git.branch)\(git.dirtyCount > 0 ? " (\(git.dirtyCount))" : "")")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(git.dirtyCount > 0 ? .orange : .secondary)
                             }
-                            .padding(.horizontal, 8).padding(.vertical, 4.5)
-                            .liquidGlassCapsule(tint: .yellow, interactive: false)
                         }
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .liquidGlassCapsule(interactive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Çalışma alanı: \(engine.workspacePath)")
+                    .popover(isPresented: $showWorkspacePopover, arrowEdge: .bottom) {
+                        workspacePopoverContent
+                    }
 
-                        statusPill("RTK Proxy", active: engine.cliStatus.rtkInstalled && engine.enableRTKProxy, color: .orange)
-                        statusPill("Graphify AI", active: engine.graphSnapshot != nil, color: .cyan)
+                    Button {
+                        engine.allowFileWrites.toggle()
+                        engine.saveConfig()
+                    } label: {
+                        statusPill("Yazma", active: engine.allowFileWrites, color: .green)
+                    }
+                    .buttonStyle(.plain)
 
-                        if engine.totalToolCallsExecuted > 0 {
-                            statusPill("\(engine.totalToolCallsExecuted) Araç", active: true, color: .indigo)
+                    Button {
+                        engine.autoVerifyBuild.toggle()
+                        engine.saveConfig()
+                    } label: {
+                        statusPill("Build", active: engine.autoVerifyBuild, color: .green)
+                    }
+                    .buttonStyle(.plain)
+
+                    if !engine.fileEdits.isEmpty {
+                        let activeEditCount = engine.fileEdits.filter { !$0.rolledBack }.count
+                        Button {
+                            if selectedEditForDiffId == nil { selectedEditForDiffId = engine.fileEdits.first?.id }
+                            showEditsPopover.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.orange).frame(width: 5.5, height: 5.5)
+                                Text("Yama \(activeEditCount)")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .padding(.horizontal, 7).padding(.vertical, 4)
+                            .liquidGlassCapsule(interactive: false)
                         }
+                        .buttonStyle(.plain)
+                        .help("\(activeEditCount) dosya düzenlemesi ve geri alma geçmişi")
+                        .popover(isPresented: $showEditsPopover, arrowEdge: .bottom) {
+                            editsRollbackPopoverContent
+                        }
+                    }
+
+                    let enabledProviders = engine.providers.filter { $0.isEnabled }
+                    let onlineCount = enabledProviders.filter { engine.providerStatuses[$0.id]?.isOnline == true }.count
+                    Button {
+                        showProvidersPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(onlineCount > 0 ? Color.green : Color.secondary.opacity(0.5))
+                                .frame(width: 6, height: 6)
+                            Text("API \(onlineCount)/\(enabledProviders.count)")
+                                .font(.system(size: 10, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .liquidGlassCapsule(interactive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showProvidersPopover, arrowEdge: .bottom) {
+                        providersHealthPopoverContent
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showDialogueFeed.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 9))
+                                .foregroundStyle(showDialogueFeed ? Color.primary : .secondary)
+                            Text("Akış (\(engine.officeDialogues.count))")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .liquidGlassCapsule(tint: showDialogueFeed ? Color(hex: "#64748B") : nil, interactive: false)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            engine.useIllustratedFloorBackdrop.toggle()
+                            engine.saveConfig()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: engine.useIllustratedFloorBackdrop ? "circle.grid.cross" : "square.grid.2x2")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Text(engine.useIllustratedFloorBackdrop ? "Topoloji" : "Izgara")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .liquidGlassCapsule(interactive: false)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        engine.tickAmbientOffice(forceStroll: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Text("Dağıt")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .liquidGlassCapsule(interactive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Ajan düğümlerini AI çalışma bölgeleri arasında yönlendir")
+
+                    if !engine.lastFailoverNotice.isEmpty || engine.failoverEventCount > 0 {
+                        statusPill(
+                            engine.lastFailoverNotice.isEmpty ? "Devralma (\(engine.failoverEventCount))" : engine.lastFailoverNotice,
+                            active: true,
+                            color: .orange
+                        )
                     }
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 10).padding(.vertical, 6)
         .liquidGlassBar()
+    }
+
+    private var providersHealthPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("API Sağlayıcıları & Model Yönlendirme", systemImage: "cpu")
+                    .font(.headline)
+                Spacer()
+                Button("Sağlık Kontrolü") { engine.checkProvidersHealth() }
+                    .liquidGlassButton(prominent: false).controlSize(.mini)
+                Button("Modelleri Dengele") { _ = engine.rebalanceAgentsToHealthyProviders() }
+                    .liquidGlassButton(prominent: false).controlSize(.mini)
+            }
+            ForEach(engine.providers.filter { $0.isEnabled }) { p in
+                let health = engine.providerStatuses[p.id]
+                let dotCol: Color = health != nil ? (health!.isOnline ? .green : .red) : (p.isConfigured ? .secondary : .gray)
+                HStack(spacing: 8) {
+                    Circle().fill(dotCol).frame(width: 6.5, height: 6.5)
+                    Text(p.name).font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    if let h = health, h.isOnline && h.latencyMs > 0 {
+                        Text("\(h.latencyMs) ms").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                    } else if let status = health?.statusMessage, !status.isEmpty {
+                        Text(status).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(14)
+        .frame(width: 420)
     }
 
     private var workspacePopoverContent: some View {
@@ -559,7 +509,7 @@ struct OfficeFloorView: View {
                                 Text("Geri Alındı")
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(.orange)
-                            } else {
+                            } else if !rec.backupPath.isEmpty || rec.wasNewFile {
                                 if !rec.backupPath.isEmpty {
                                     Button("Diff") {
                                         selectedEditForDiffId = rec.id
@@ -573,6 +523,10 @@ struct OfficeFloorView: View {
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.red)
                                 .font(.system(size: 10, weight: .semibold))
+                            } else {
+                                Text("Harici")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         .padding(.horizontal, 8).padding(.vertical, 5)
@@ -622,44 +576,41 @@ struct OfficeFloorView: View {
 
     private func statusPill(_ title: String, active: Bool, color: Color) -> some View {
         HStack(spacing: 4) {
-            Circle().fill(active ? color : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
-            Text(title).font(.system(size: 10, weight: .semibold))
+            Circle().fill(active ? color : Color.secondary.opacity(0.35)).frame(width: 5.5, height: 5.5)
+            Text(title).font(.system(size: 10, weight: .medium))
         }
         .padding(.horizontal, 8).padding(.vertical, 4.5)
-        .liquidGlassCapsule(tint: active ? color : nil, interactive: false)
+        .liquidGlassCapsule(interactive: false)
     }
 
     private func backgroundLayer(size: CGSize) -> some View {
         ZStack {
-            AmbientGlassBackdrop(accent: Color(hex: engine.selectedAgent?.accentHex ?? "#06B6D4"))
-            if engine.useIllustratedFloorBackdrop,
-               let bgImg = AvatarImageLoader.nsImage(named: "office_studio_floor") {
-                Image(nsImage: bgImg)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: size.width, height: size.height)
-                    .clipped()
-                    .opacity(colorScheme == .dark ? 0.94 : 0.98)
-                    .overlay(
-                        LinearGradient(
-                            colors: [Color.clear, Color.black.opacity(colorScheme == .dark ? 0.16 : 0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .allowsHitTesting(false)
-            } else {
-                Canvas { ctx, canvasSize in
-                    var p = Path()
-                    var x: CGFloat = 0
-                    while x <= canvasSize.width { p.move(to: .init(x: x, y: 0)); p.addLine(to: .init(x: x, y: canvasSize.height)); x += 36 }
-                    var y: CGFloat = 0
-                    while y <= canvasSize.height { p.move(to: .init(x: 0, y: y)); p.addLine(to: .init(x: canvasSize.width, y: y)); y += 36 }
-                    ctx.stroke(p, with: .color(colorScheme == .dark ? .white.opacity(0.04) : .black.opacity(0.05)), lineWidth: 1)
+            AmbientGlassBackdrop(accent: Color(hex: "#64748B"))
+            Canvas { ctx, canvasSize in
+                let step: CGFloat = 28
+                let dotColor = colorScheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.065)
+                var x: CGFloat = step * 0.5
+                while x < canvasSize.width {
+                    var y: CGFloat = step * 0.5
+                    while y < canvasSize.height {
+                        ctx.fill(Path(ellipseIn: CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5)), with: .color(dotColor))
+                        y += step
+                    }
+                    x += step
                 }
-                .drawingGroup()
+
+                if engine.useIllustratedFloorBackdrop {
+                    let center = CGPoint(x: canvasSize.width * 0.50, y: canvasSize.height * 0.52)
+                    let ringColor = colorScheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.045)
+                    for scale in [0.22, 0.38, 0.54] {
+                        let rw = min(canvasSize.width, canvasSize.height) * scale * 2.0
+                        let rect = CGRect(x: center.x - rw * 0.5, y: center.y - rw * 0.34, width: rw, height: rw * 0.68)
+                        ctx.stroke(Path(ellipseIn: rect), with: .color(ringColor), lineWidth: 0.9)
+                    }
+                }
             }
+            .drawingGroup()
+            .allowsHitTesting(false)
         }
         .frame(width: size.width, height: size.height)
     }
@@ -674,15 +625,16 @@ struct OfficeFloorView: View {
 
     private func meetingRoomZone(size: CGSize) -> some View {
         let isMeetingActive = engine.isRunningPipeline || engine.agents.contains(where: { $0.currentZone == .meetingRoom })
-        let w = min(190, size.width * 0.25)
-        let h = min(84, size.height * 0.15)
+        let w = min(192, size.width * 0.25)
+        let h = min(82, size.height * 0.14)
+        let activeColor = Color(hex: "#38BDF8")
 
         return ZStack {
             Ellipse()
                 .fill(
                     RadialGradient(
                         colors: [
-                            (isMeetingActive ? Color.cyan : Color.blue).opacity(isMeetingActive ? 0.16 : 0.08),
+                            (isMeetingActive ? activeColor : Color.primary).opacity(isMeetingActive ? 0.11 : 0.03),
                             Color.clear
                         ],
                         center: .center,
@@ -692,26 +644,25 @@ struct OfficeFloorView: View {
                 )
             Ellipse()
                 .stroke(
-                    (isMeetingActive ? Color.cyan : Color.white).opacity(isMeetingActive ? 0.45 : 0.18),
-                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 5])
+                    (isMeetingActive ? activeColor : Color.primary).opacity(isMeetingActive ? 0.36 : 0.11),
+                    style: StrokeStyle(lineWidth: 1.0, dash: [4, 5])
                 )
 
             VStack(spacing: 3) {
-                Image(systemName: "person.3.sequence.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(isMeetingActive ? Color.cyan : .white.opacity(0.65))
-                Text("TOPLANTI ALANI")
-                    .font(.system(size: 8, weight: .bold, design: .rounded))
-                    .foregroundStyle(isMeetingActive ? Color.cyan : .white.opacity(0.68))
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isMeetingActive ? activeColor : .secondary)
+                Text("SENKRONİZASYON MERKEZİ")
+                    .font(.system(size: 7.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isMeetingActive ? activeColor : .secondary)
                     .tracking(0.6)
 
                 if engine.isRunningPipeline {
-                    Text("CANLI OTURUM")
-                        .font(.system(size: 7.5, weight: .heavy))
+                    Text("AKTİF AKIŞ")
+                        .font(.system(size: 7.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Color.cyan, in: Capsule())
-                        .shadow(color: Color.cyan.opacity(0.6), radius: 5)
+                        .background(activeColor.opacity(0.85), in: Capsule())
                 }
             }
         }
@@ -719,31 +670,31 @@ struct OfficeFloorView: View {
         .contentShape(Ellipse())
         .position(x: size.width * 0.50, y: size.height * 0.52)
         .onTapGesture {
-            walkSelectedAgent(toNormalized: Point2D(x: 0.50, y: 0.52), in: size, zoneOverride: .meetingRoom, bubbleOverride: "📝 Toplantı alanına geçiyor")
+            walkSelectedAgent(toNormalized: Point2D(x: 0.50, y: 0.52), in: size, zoneOverride: .meetingRoom, bubbleOverride: "🕸️ Senkronizasyon merkezine bağlanıyor")
         }
     }
 
     private func coffeeZone(size: CGSize) -> some View {
-        let w = min(194, max(164, size.width * 0.30))
+        let w = min(200, max(168, size.width * 0.30))
         return HStack(spacing: 8) {
             ZStack {
-                Circle().fill(Color.orange.opacity(0.22)).frame(width: 30, height: 30)
-                Image(systemName: "cup.and.saucer.fill").foregroundStyle(.orange).font(.system(size: 13))
+                Circle().fill(Color.primary.opacity(0.07)).frame(width: 28, height: 28)
+                Image(systemName: "brain.fill").foregroundStyle(.secondary).font(.system(size: 12.5))
             }
             VStack(alignment: .leading, spacing: 1.5) {
-                Text("Kahve & Dinlenme").font(.system(size: 10.5, weight: .bold, design: .rounded)).lineLimit(1)
-                Text("Mola & Beyin Fırtınası")
-                    .font(.system(size: 8.5))
+                Text("Bellek & İndeks Havuzu").font(.system(size: 10, weight: .semibold, design: .rounded)).lineLimit(1)
+                Text("SQLite FTS5 · Vektör Bellek")
+                    .font(.system(size: 8.5, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
         .padding(.horizontal, 10)
-        .frame(width: w, height: 54)
-        .liquidGlassCard(cornerRadius: 16, tint: .orange, interactive: false)
-        .position(x: size.width * 0.20, y: max(40, size.height - 40))
+        .frame(width: w, height: 50)
+        .liquidGlassCard(cornerRadius: 14, interactive: false)
+        .position(x: size.width * 0.20, y: max(40, size.height - 38))
         .onTapGesture {
-            walkSelectedAgent(toNormalized: Point2D(x: 0.24, y: 0.78), in: size, zoneOverride: .coffeeLounge, bubbleOverride: "☕️ Kahve molasına yürüyor")
+            walkSelectedAgent(toNormalized: Point2D(x: 0.24, y: 0.78), in: size, zoneOverride: .coffeeLounge, bubbleOverride: "🧠 Bellek havuzunu tarıyor")
         }
     }
 
@@ -751,11 +702,11 @@ struct OfficeFloorView: View {
         let w = min(204, max(168, size.width * 0.31))
         return HStack(spacing: 8) {
             ZStack {
-                Circle().fill(Color.cyan.opacity(0.22)).frame(width: 30, height: 30)
-                Image(systemName: "macstudio.fill").foregroundStyle(.cyan).font(.system(size: 13))
+                Circle().fill(Color.primary.opacity(0.07)).frame(width: 28, height: 28)
+                Image(systemName: "cpu.fill").foregroundStyle(.secondary).font(.system(size: 12.5))
             }
             VStack(alignment: .leading, spacing: 1.5) {
-                Text("Mac Studio Hub").font(.system(size: 10.5, weight: .bold, design: .rounded)).lineLimit(1)
+                Text("Runtime & Build Hub").font(.system(size: 10, weight: .semibold, design: .rounded)).lineLimit(1)
                 Text("\(engine.configuredProviderCount) API · \(engine.fileEdits.count) Patch")
                     .font(.system(size: 8.5, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -763,11 +714,11 @@ struct OfficeFloorView: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(width: w, height: 54)
-        .liquidGlassCard(cornerRadius: 16, tint: .cyan, interactive: false)
-        .position(x: size.width * 0.80, y: max(40, size.height - 40))
+        .frame(width: w, height: 50)
+        .liquidGlassCard(cornerRadius: 14, interactive: false)
+        .position(x: size.width * 0.80, y: max(40, size.height - 38))
         .onTapGesture {
-            walkSelectedAgent(toNormalized: Point2D(x: 0.76, y: 0.78), in: size, zoneOverride: .serverRack, bubbleOverride: "🖥️ Mac Hub kontrolüne gidiyor")
+            walkSelectedAgent(toNormalized: Point2D(x: 0.76, y: 0.78), in: size, zoneOverride: .serverRack, bubbleOverride: "🖥️ Runtime Hub doğrulaması")
         }
     }
 
@@ -839,16 +790,15 @@ struct OfficeFloorView: View {
                     isDark: colorScheme == .dark
                 )
 
-                // Empty-desk nameplate shown ONLY when the agent walks away
+                // Empty-pod nameplate shown ONLY when the agent node moves elsewhere
                 if !isAtOwnDesk {
-                    Text("\(agent.emoji) \(agent.name) Masası")
-                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.92))
+                    Text("\(agent.name) Podu")
+                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .padding(.horizontal, 7).padding(.vertical, 2.5)
-                        .background(Color(red: 0.08, green: 0.12, blue: 0.18).opacity(0.76), in: Capsule())
-                        .overlay(Capsule().stroke(Color.cyan.opacity(0.35), lineWidth: 0.7))
-                        .offset(x: -10, y: 14)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .liquidGlassCapsule(interactive: false)
+                        .offset(x: 0, y: 18)
                 }
             }
             .position(x: pt.x, y: pt.y + 4)
@@ -860,7 +810,7 @@ struct OfficeFloorView: View {
         }
     }
 
-    // Subtle Curved Stroll Trails showing active walking paths on the studio floor
+    // Minimalist vector routing signal lines when agent nodes move between compute zones
     private func walkTrailsLayer(size: CGSize) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: engine.activeWalkMotions.isEmpty)) { timeline in
             let now = timeline.date
@@ -885,34 +835,26 @@ struct OfficeFloorView: View {
                     }
 
                     let col = Color(hex: agent.accentHex)
-                    // Yumuşak neon hale + kesikli rota çizgisi
                     ctx.stroke(
                         path,
-                        with: .color(col.opacity(0.20)),
-                        style: StrokeStyle(lineWidth: 5.0, lineCap: .round)
-                    )
-                    ctx.stroke(
-                        path,
-                        with: .color(Color.cyan.opacity(0.55)),
-                        style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [3.5, 5.5])
+                        with: .color(col.opacity(0.32)),
+                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 5])
                     )
 
                     let endPt = floorPoint(for: motion.to, in: canvasSize)
-                    let haloRect = CGRect(x: endPt.x - 10, y: endPt.y + 19, width: 20, height: 10)
-                    ctx.stroke(Path(ellipseIn: haloRect), with: .color(Color.cyan.opacity(0.55)), lineWidth: 1.2)
-                    let dotRect = CGRect(x: endPt.x - 4.5, y: endPt.y + 21.5, width: 9, height: 5)
-                    ctx.fill(Path(ellipseIn: dotRect), with: .color(col.opacity(0.75)))
+                    let haloRect = CGRect(x: endPt.x - 8, y: endPt.y + 20, width: 16, height: 8)
+                    ctx.stroke(Path(ellipseIn: haloRect), with: .color(col.opacity(0.45)), lineWidth: 1.0)
                 }
             }
         }
         .allowsHitTesting(false)
     }
 
-    // Animated Inter-Agent Communication Beams
+    // Minimalist Inter-Agent Signal Streams
     private func beamsLayer(size: CGSize) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: engine.activeBeams.isEmpty)) { timeline in
-            let dashPhase = CGFloat(timeline.date.timeIntervalSinceReferenceDate * -26.0)
-                .truncatingRemainder(dividingBy: 24.0)
+            let dashPhase = CGFloat(timeline.date.timeIntervalSinceReferenceDate * -22.0)
+                .truncatingRemainder(dividingBy: 20.0)
             ZStack {
                 Canvas { ctx, canvasSize in
                     for beam in engine.activeBeams {
@@ -922,18 +864,18 @@ struct OfficeFloorView: View {
                         let p2 = floorPoint(for: engine.visualPosition(for: beam.toAgentId, at: timeline.date), in: canvasSize)
                         let a1 = CGPoint(x: p1.x, y: p1.y - 4)
                         let a2 = CGPoint(x: p2.x, y: p2.y - 4)
-                        let mid = CGPoint(x: (a1.x + a2.x) / 2, y: min(a1.y, a2.y) - 36)
+                        let mid = CGPoint(x: (a1.x + a2.x) / 2, y: min(a1.y, a2.y) - 32)
 
                         var path = Path()
                         path.move(to: a1)
                         path.addQuadCurve(to: a2, control: mid)
 
                         let col = Color(hex: beam.accentHex)
-                        ctx.stroke(path, with: .color(col.opacity(0.24)), lineWidth: 7)
+                        ctx.stroke(path, with: .color(col.opacity(0.14)), lineWidth: 4.5)
                         ctx.stroke(
                             path,
-                            with: .color(col.opacity(0.95)),
-                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [7, 5], dashPhase: dashPhase)
+                            with: .color(col.opacity(0.68)),
+                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [5, 5], dashPhase: dashPhase)
                         )
                     }
                 }
@@ -943,15 +885,13 @@ struct OfficeFloorView: View {
                        engine.agents.contains(where: { $0.id == beam.toAgentId }) {
                         let p1 = floorPoint(for: engine.visualPosition(for: beam.fromAgentId, at: timeline.date), in: size)
                         let p2 = floorPoint(for: engine.visualPosition(for: beam.toAgentId, at: timeline.date), in: size)
-                        let labelPt = CGPoint(x: (p1.x + p2.x) / 2, y: min(p1.y - 4, p2.y - 4) - 24)
+                        let labelPt = CGPoint(x: (p1.x + p2.x) / 2, y: min(p1.y - 4, p2.y - 4) - 22)
 
                         Text(beam.label)
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color(hex: beam.accentHex), in: Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
-                            .shadow(color: Color(hex: beam.accentHex).opacity(0.45), radius: 4)
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .liquidGlassCapsule(interactive: false)
                             .position(labelPt)
                     }
                 }
@@ -970,25 +910,23 @@ struct OfficeFloorView: View {
                         let t = CGFloat(min(1.0, elapsed / 2.2))
                         let raw0 = floorPoint(for: engine.visualPosition(for: pkt.fromAgentId, at: timeline.date), in: size)
                         let raw1 = floorPoint(for: engine.visualPosition(for: pkt.toAgentId, at: timeline.date), in: size)
-                        let p0 = CGPoint(x: raw0.x, y: raw0.y - 14)
-                        let p1 = CGPoint(x: raw1.x, y: raw1.y - 14)
-                        let ctrl = CGPoint(x: (p0.x + p1.x) / 2, y: min(p0.y, p1.y) - 48)
+                        let p0 = CGPoint(x: raw0.x, y: raw0.y - 12)
+                        let p1 = CGPoint(x: raw1.x, y: raw1.y - 12)
+                        let ctrl = CGPoint(x: (p0.x + p1.x) / 2, y: min(p0.y, p1.y) - 42)
                         let mt = 1.0 - t
                         let curX = mt * mt * p0.x + 2 * mt * t * ctrl.x + t * t * p1.x
                         let curY = mt * mt * p0.y + 2 * mt * t * ctrl.y + t * t * p1.y
                         let opacity = t < 0.85 ? 1.0 : max(0.0, (1.0 - t) / 0.15)
 
                         HStack(spacing: 4) {
-                            Image(systemName: "envelope.fill")
-                                .font(.system(size: 11, weight: .bold))
+                            Circle()
+                                .fill(Color(hex: pkt.accentHex))
+                                .frame(width: 5.5, height: 5.5)
                             Text(String(pkt.label.prefix(16)))
-                                .font(.system(size: 8.5, weight: .bold))
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7).padding(.vertical, 4)
-                        .background(Color(hex: pkt.accentHex), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 1))
-                        .shadow(color: Color(hex: pkt.accentHex).opacity(0.75), radius: 7)
+                        .padding(.horizontal, 7).padding(.vertical, 3.5)
+                        .liquidGlassCapsule(interactive: false)
                         .opacity(opacity)
                         .position(x: curX, y: curY)
                     }
@@ -1011,38 +949,27 @@ struct OfficeFloorView: View {
                     let facingLeft = engine.agentFacingLeft[agent.id] ?? false
                     let provName = engine.provider(for: agent.providerId)?.name ?? "API"
                     let cleanBubble = agent.statusBubble.trimmingCharacters(in: .whitespacesAndNewlines)
-                    // 60 FPS canlı perspektif: yürüdükçe yakınlaşıp büyür, uzaklaşıp küçülür
-                    let depthScale = CGFloat(0.90 + min(max(livePos.y, 0.0), 1.0) * 0.16)
-                    let spriteHeight = (isSelected ? 78.0 : 68.0) * depthScale
+                    let depthScale = CGFloat(0.92 + min(max(livePos.y, 0.0), 1.0) * 0.14)
+                    let spriteHeight = (isSelected ? 70.0 : 62.0) * depthScale
 
-                    let isQuietDefaultBubble = !isSelected
-                        && !isWalking
-                        && !agent.status.isBusy
-                        && agent.status == .idle
-                        && (cleanBubble == "Masasında · Hazır"
-                            || cleanBubble == "İşe alındı, görev bekliyor"
-                            || cleanBubble.hasPrefix("Ofis lideri hazır")
-                            || cleanBubble.hasPrefix("Hazır"))
+                    let isActiveState = isSelected || isWalking || agent.status.isBusy || agent.status == .chatting
+                    let isQuietIdleText = cleanBubble.isEmpty
+                        || cleanBubble == "Hazır"
+                        || cleanBubble == "Masasında · Hazır"
+                        || cleanBubble == "İşe alındı, görev bekliyor"
+                        || cleanBubble.hasPrefix("Ofis lideri hazır")
+                        || cleanBubble.hasPrefix("Hazır")
 
-                    VStack(spacing: 2) {
-                        if !cleanBubble.isEmpty && !isQuietDefaultBubble {
-                            let activeTalk = agent.status.isBusy || agent.status == .chatting || isWalking
+                    VStack(spacing: 3) {
+                        if isActiveState && !isQuietIdleText {
                             Text(cleanBubble)
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.95) : Color.primary)
+                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(.primary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.center)
-                                .frame(maxWidth: 176)
+                                .frame(maxWidth: 172)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color(red: 0.08, green: 0.11, blue: 0.17).opacity(colorScheme == .dark ? 0.72 : 0.14))
-                                )
-                                .liquidGlassCard(
-                                    cornerRadius: 10,
-                                    tint: activeTalk ? Color(hex: agent.accentHex) : nil,
-                                    interactive: false
-                                )
+                                .liquidGlassCard(cornerRadius: 10, interactive: false)
                         }
 
                         AgentAvatarView(
@@ -1057,33 +984,20 @@ struct OfficeFloorView: View {
                         )
 
                         VStack(spacing: 1) {
-                            HStack(spacing: 3) {
-                                Text("\(agent.emoji) \(agent.name)")
-                                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                                    .foregroundStyle(colorScheme == .dark ? .white : .primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text(agent.title)
-                                    .font(.system(size: 7.5, weight: .medium))
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Color(hex: agent.accentHex).opacity(0.28), in: Capsule())
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .frame(maxWidth: 68)
-                            }
-                            .frame(maxWidth: 140)
-                            Text("\(provName) · \(agent.modelId)")
-                                .font(.system(size: 8, design: .monospaced))
-                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.68) : Color.secondary)
+                            Text(agent.name)
+                                .font(.system(size: 10, weight: isSelected ? .bold : .semibold, design: .rounded))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: 138)
+                            if isActiveState {
+                                Text("\(agent.modelSelectionMode.shortIcon) \(provName) · \(agent.modelId.components(separatedBy: "/").last ?? agent.modelId)")
+                                    .font(.system(size: 8, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 132)
+                            }
                         }
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color(red: 0.08, green: 0.11, blue: 0.17).opacity(colorScheme == .dark ? 0.74 : 0.14))
-                        )
+                        .padding(.horizontal, 8).padding(.vertical, 3)
                         .liquidGlassCard(cornerRadius: 8, tint: isSelected ? Color(hex: agent.accentHex) : nil, interactive: false)
                     }
                     .position(x: pt.x, y: pt.y - 6)
@@ -1097,7 +1011,7 @@ struct OfficeFloorView: View {
                             to: agent.deskPosition,
                             zone: .desk,
                             status: agent.status.isBusy ? nil : .idle,
-                            bubble: "🚶‍♀️ Masasına dönüyor"
+                            bubble: "Hazır"
                         )
                     }
                     .onTapGesture(count: 1) {
@@ -1106,24 +1020,24 @@ struct OfficeFloorView: View {
                         }
                     }
                     .contextMenu {
-                        Button("Masasına Yürüt") {
+                        Button("Compute Pod'a Dön") {
                             engine.selectedAgentId = agent.id
-                            engine.moveAgent(agent.id, to: agent.deskPosition, zone: .desk, status: agent.status.isBusy ? nil : .idle, bubble: "🚶‍♀️ Masasına dönüyor")
+                            engine.moveAgent(agent.id, to: agent.deskPosition, zone: .desk, status: agent.status.isBusy ? nil : .idle, bubble: "Hazır")
                         }
-                        Button("Kahve Molasına Gönder") {
+                        Button("Bellek & İndeks Havuzuna Al") {
                             engine.selectedAgentId = agent.id
-                            engine.moveAgent(agent.id, to: Point2D(x: 0.24, y: 0.78), zone: .coffeeLounge, status: agent.status.isBusy ? nil : .chatting, bubble: "☕️ Kahve molası")
+                            engine.moveAgent(agent.id, to: Point2D(x: 0.24, y: 0.78), zone: .coffeeLounge, status: agent.status.isBusy ? nil : .chatting, bubble: "🧠 Bellek havuzunu tarıyor")
                         }
-                        Button("Toplantı Odasına Gönder") {
+                        Button("Senkronizasyon Merkezine Al") {
                             engine.selectedAgentId = agent.id
-                            engine.moveAgent(agent.id, to: Point2D(x: 0.50, y: 0.50), zone: .meetingRoom, status: agent.status.isBusy ? nil : .chatting, bubble: "📝 Toplantı odasına geçiyor")
+                            engine.moveAgent(agent.id, to: Point2D(x: 0.50, y: 0.50), zone: .meetingRoom, status: agent.status.isBusy ? nil : .chatting, bubble: "🕸️ Senkronizasyon merkezine bağlanıyor")
                         }
-                        Button("Mac Studio Hub'a Gönder") {
+                        Button("Runtime & Build Hub'a Al") {
                             engine.selectedAgentId = agent.id
-                            engine.moveAgent(agent.id, to: Point2D(x: 0.76, y: 0.78), zone: .serverRack, status: agent.status.isBusy ? nil : .chatting, bubble: "🖥️ Mac Hub kontrolü")
+                            engine.moveAgent(agent.id, to: Point2D(x: 0.76, y: 0.78), zone: .serverRack, status: agent.status.isBusy ? nil : .chatting, bubble: "🖥️ Runtime Hub kontrolü")
                         }
                         Divider()
-                        Menu("Karakter Stilini Değiştir") {
+                        Menu("AI Çekirdek İkonunu Değiştir") {
                             ForEach(OfficeAvatarPreset.allPresets) { preset in
                                 Button {
                                     var updated = agent
@@ -1161,7 +1075,7 @@ struct OfficeFloorView: View {
                                         engine.selectedAgentId = ag.id
                                     } label: {
                                         HStack {
-                                            Text("\(ag.emoji) \(ag.name) · \(ag.modelId)")
+                                            Text("\(ag.modelSelectionMode.shortIcon) \(ag.name) · \(ag.modelId)")
                                             if ag.id == a.id { Image(systemName: "checkmark") }
                                         }
                                     }
@@ -1184,7 +1098,7 @@ struct OfficeFloorView: View {
                             HStack(spacing: 6) {
                                 AgentAvatarView(agent: a, size: 22, showStatusDot: true, isSelected: false, mode: .compactBadge)
                                 Text(a.name)
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
                                     .lineLimit(1)
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 8.5, weight: .semibold))
@@ -1192,7 +1106,7 @@ struct OfficeFloorView: View {
                             }
                             .fixedSize()
                             .padding(.horizontal, 9).padding(.vertical, 5)
-                            .liquidGlassCapsule(tint: Color(hex: a.accentHex), interactive: false)
+                            .liquidGlassCapsule(interactive: false)
                         }
                         .menuStyle(.button)
                         .buttonStyle(.plain)
@@ -1200,7 +1114,6 @@ struct OfficeFloorView: View {
                         .fixedSize()
                         .layoutPriority(2)
 
-                        // Cross-provider quick model switcher pill right on the studio bar
                         Menu {
                             let suggestions = engine.suggestedModelCandidates(name: a.name, title: a.title, prompt: a.systemPrompt, limit: 6)
                             if !suggestions.isEmpty {
@@ -1245,17 +1158,17 @@ struct OfficeFloorView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "cpu.fill")
                                     .font(.system(size: 9))
-                                    .foregroundStyle(Color(hex: a.accentHex))
+                                    .foregroundStyle(.secondary)
                                 Text(a.modelId.components(separatedBy: "/").last ?? a.modelId)
-                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                     .lineLimit(1)
-                                    .frame(maxWidth: 88)
+                                    .frame(maxWidth: 96)
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 7.5, weight: .bold))
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 7).padding(.vertical, 6)
-                            .liquidGlassCapsule(tint: Color(hex: a.accentHex).opacity(0.85), interactive: false)
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                            .liquidGlassCapsule(interactive: false)
                         }
                         .menuStyle(.button)
                         .buttonStyle(.plain)
@@ -1271,6 +1184,7 @@ struct OfficeFloorView: View {
                 isBusy: activeAgent?.status.isBusy ?? false,
                 accent: activeAgent.map { Color(hex: $0.accentHex) } ?? .accentColor,
                 compact: true,
+                enableCmdReturnShortcut: !showInspector,
                 onSend: { prompt in
                     guard let target = engine.selectedAgent, !target.status.isBusy else { return }
                     engine.sendMessage(to: target.id, text: prompt)
@@ -1443,17 +1357,17 @@ struct OfficeFloorView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlassCard(cornerRadius: 14, tint: .teal, interactive: false)
+        .liquidGlassCard(cornerRadius: 14, interactive: false)
     }
 
     private func dialogueKindColor(_ kind: DialogueKind) -> Color {
         switch kind {
-        case .social: return .teal
-        case .debate: return .indigo
-        case .handoff: return .purple
+        case .social: return .secondary
+        case .debate: return Color(hex: "#818CF8")
+        case .handoff: return Color(hex: "#38BDF8")
         case .review: return .green
         case .buildFix: return .orange
-        case .retrospective: return .cyan
+        case .retrospective: return Color(hex: "#2DD4BF")
         }
     }
 }
@@ -1470,78 +1384,65 @@ private struct IsometricGlassDeskView: View {
             let w = size.width
             let h = size.height
             let cx = w * 0.5
-            let cy = h * 0.54
+            let cy = h * 0.56
 
-            // 1) Yumuşak zemin gölgesi
+            // 1) Subtle ambient shadow under compute pod
             ctx.fill(
-                Path(ellipseIn: CGRect(x: cx - 54, y: cy + 8, width: 108, height: 34)),
+                Path(ellipseIn: CGRect(x: cx - 48, y: cy + 6, width: 96, height: 28)),
                 with: .radialGradient(
-                    Gradient(colors: [Color.black.opacity(isDark ? 0.50 : 0.25), .clear]),
-                    center: CGPoint(x: cx, y: cy + 25),
-                    startRadius: 4,
-                    endRadius: 56
+                    Gradient(colors: [Color.black.opacity(isDark ? 0.40 : 0.16), .clear]),
+                    center: CGPoint(x: cx, y: cy + 20),
+                    startRadius: 2,
+                    endRadius: 48
                 )
             )
 
-            // 2) Ergonomik döner sandalye (masanın hafif arkasında / sağında)
-            let chairSeat = CGRect(x: cx + 10, y: cy - 6, width: 24, height: 14)
-            let chairBack = CGRect(x: cx + 14, y: cy - 22, width: 20, height: 18)
-            ctx.fill(Path(ellipseIn: CGRect(x: cx + 14, y: cy + 10, width: 18, height: 8)), with: .color(Color(hex: "#1E2532")))
-            ctx.fill(Path(roundedRect: chairSeat, cornerRadius: 5), with: .color(Color(hex: "#2E384B")))
-            ctx.stroke(Path(roundedRect: chairSeat, cornerRadius: 5), with: .color(Color.white.opacity(0.20)), lineWidth: 0.8)
-            ctx.fill(Path(roundedRect: chairBack, cornerRadius: 6), with: .color(Color(hex: "#3A465C")))
-            ctx.stroke(Path(roundedRect: chairBack, cornerRadius: 6), with: .color(Color.white.opacity(0.25)), lineWidth: 0.9)
+            // 2) Precision anodized aluminum / slate pod plinth
+            let topFront = CGPoint(x: cx, y: cy + 16)
+            let topLeft = CGPoint(x: cx - 46, y: cy - 2)
+            let topBack = CGPoint(x: cx, y: cy - 20)
+            let topRight = CGPoint(x: cx + 46, y: cy - 2)
 
-            // 3) İzometrik masa ayakları (metalik)
-            let topFront = CGPoint(x: cx - 2, y: cy + 16)
-            let topLeft = CGPoint(x: cx - 52, y: cy - 4)
-            let topBack = CGPoint(x: cx + 4, y: cy - 22)
-            let topRight = CGPoint(x: cx + 52, y: cy - 2)
+            var podBase = Path()
+            podBase.move(to: topLeft)
+            podBase.addLine(to: topFront)
+            podBase.addLine(to: topRight)
+            podBase.addLine(to: CGPoint(x: topRight.x, y: topRight.y + 5))
+            podBase.addLine(to: CGPoint(x: topFront.x, y: topFront.y + 5))
+            podBase.addLine(to: CGPoint(x: topLeft.x, y: topLeft.y + 5))
+            podBase.closeSubpath()
+            ctx.fill(podBase, with: .color(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)))
 
-            for legTop in [topLeft, topFront, topRight] {
-                var leg = Path()
-                leg.move(to: legTop)
-                leg.addLine(to: CGPoint(x: legTop.x, y: legTop.y + 18))
-                ctx.stroke(leg, with: .color(Color(hex: "#94A3B8").opacity(0.75)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            }
-
-            // 4) Buzlu cam izometrik masa tablası + cyan kenar parıltısı
-            var deskTop = Path()
-            deskTop.move(to: topBack)
-            deskTop.addLine(to: topRight)
-            deskTop.addLine(to: topFront)
-            deskTop.addLine(to: topLeft)
-            deskTop.closeSubpath()
+            // 3) Isometric Liquid Glass compute platform
+            var podTop = Path()
+            podTop.move(to: topBack)
+            podTop.addLine(to: topRight)
+            podTop.addLine(to: topFront)
+            podTop.addLine(to: topLeft)
+            podTop.closeSubpath()
 
             ctx.fill(
-                deskTop,
+                podTop,
                 with: .linearGradient(
                     Gradient(colors: [
-                        Color(red: 0.65, green: 0.86, blue: 0.98).opacity(isSelected ? 0.34 : 0.24),
-                        Color(red: 0.22, green: 0.38, blue: 0.56).opacity(0.32)
+                        (isDark ? Color.white : Color(red: 0.72, green: 0.80, blue: 0.90)).opacity(isSelected ? 0.18 : 0.11),
+                        (isDark ? Color(red: 0.20, green: 0.25, blue: 0.34) : Color(red: 0.56, green: 0.64, blue: 0.75)).opacity(0.16)
                     ]),
                     startPoint: topBack,
                     endPoint: topFront
                 )
             )
-            ctx.stroke(
-                deskTop,
-                with: .color((isSelected || working ? accent : Color.cyan).opacity(isSelected ? 0.92 : 0.68)),
-                lineWidth: isSelected ? 1.6 : 1.15
-            )
+            let rimColor = (working || isSelected)
+                ? accent.opacity(isSelected ? 0.75 : 0.55)
+                : (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.14))
+            ctx.stroke(podTop, with: .color(rimColor), lineWidth: isSelected ? 1.3 : 0.9)
 
-            // 5) Parlak cyan stüdyo monitörü (izometrik sol-arkaya dönük)
-            let standPt = CGPoint(x: cx - 10, y: cy - 8)
-            var stand = Path()
-            stand.move(to: standPt)
-            stand.addLine(to: CGPoint(x: standPt.x, y: standPt.y - 7))
-            ctx.stroke(stand, with: .color(Color(hex: "#CBD5E1")), lineWidth: 2.2)
-
+            // 4) Minimalist floating frosted telemetry display plane (replaces chair/mug/plant/keyboard)
             var screen = Path()
-            let sBL = CGPoint(x: cx - 28, y: cy - 10)
-            let sBR = CGPoint(x: cx + 6, y: cy - 20)
-            let sTR = CGPoint(x: cx + 6, y: cy - 42)
-            let sTL = CGPoint(x: cx - 28, y: cy - 31)
+            let sBL = CGPoint(x: cx - 22, y: cy - 10)
+            let sBR = CGPoint(x: cx + 10, y: cy - 22)
+            let sTR = CGPoint(x: cx + 10, y: cy - 40)
+            let sTL = CGPoint(x: cx - 22, y: cy - 28)
             screen.move(to: sBL)
             screen.addLine(to: sBR)
             screen.addLine(to: sTR)
@@ -1551,40 +1452,36 @@ private struct IsometricGlassDeskView: View {
             ctx.fill(
                 screen,
                 with: .linearGradient(
-                    Gradient(colors: [Color(hex: "#0284C7"), Color(hex: "#38BDF8")]),
+                    Gradient(colors: [
+                        Color(red: 0.09, green: 0.13, blue: 0.19).opacity(isDark ? 0.82 : 0.72),
+                        Color(red: 0.16, green: 0.22, blue: 0.32).opacity(working ? 0.78 : 0.55)
+                    ]),
                     startPoint: sBL,
                     endPoint: sTR
                 )
             )
-            ctx.stroke(screen, with: .color(Color(hex: "#0F172A")), lineWidth: 1.5)
-            // Mini code lines inside monitor screen
+            ctx.stroke(
+                screen,
+                with: .color(working ? accent.opacity(0.70) : Color.white.opacity(0.24)),
+                lineWidth: 0.9
+            )
+
+            // Telemetry compute waveform lines inside frosted viewport
             for row in 0..<3 {
-                let yOff = CGFloat(row) * 4.5
-                var codeBar = Path()
-                codeBar.move(to: CGPoint(x: cx - 23, y: cy - 26 + yOff))
-                codeBar.addLine(to: CGPoint(x: cx - (row == 1 ? 8 : 3), y: cy - 33 + yOff))
-                ctx.stroke(codeBar, with: .color(Color.white.opacity(working ? 0.85 : 0.40)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                let yOff = CGFloat(row) * 4.2
+                var bar = Path()
+                bar.move(to: CGPoint(x: cx - 17, y: cy - 24 + yOff))
+                bar.addLine(to: CGPoint(x: cx - (row == 1 ? 4 : -2), y: cy - 31 + yOff))
+                let barColor = working ? accent.opacity(0.85 - Double(row) * 0.15) : Color.white.opacity(0.28)
+                ctx.stroke(bar, with: .color(barColor), style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
             }
-            ctx.fill(Path(ellipseIn: CGRect(x: cx - 13, y: cy - 36, width: 3.5, height: 3.5)), with: .color(working ? accent : .green))
-
-            // 6) Yuvarlak Stüdyo Kupa + Saksı Bitkisi + Klavye
-            let saucerRect = CGRect(x: cx + 23, y: cy - 8, width: 11, height: 6)
-            ctx.fill(Path(ellipseIn: saucerRect), with: .color(accent.opacity(0.35)))
-            ctx.stroke(Path(ellipseIn: saucerRect), with: .color(Color.white.opacity(0.45)), lineWidth: 0.7)
-            let cupRect = CGRect(x: cx + 25.5, y: cy - 11, width: 6, height: 6)
-            ctx.fill(Path(ellipseIn: cupRect), with: .color(accent.opacity(0.92)))
-            ctx.fill(Path(ellipseIn: CGRect(x: cx + 26.5, y: cy - 10, width: 4, height: 3)), with: .color(Color(hex: "#451A03")))
-
-            let pot = CGRect(x: cx - 40, y: cy - 12, width: 8, height: 7)
-            ctx.fill(Path(roundedRect: pot, cornerRadius: 2), with: .color(Color(hex: "#CBD5E1")))
-            ctx.fill(Path(ellipseIn: CGRect(x: cx - 42, y: cy - 17, width: 12, height: 7)), with: .color(Color(hex: "#22C55E")))
-
-            var kb = Path()
-            kb.move(to: CGPoint(x: cx - 12, y: cy + 3))
-            kb.addLine(to: CGPoint(x: cx + 4, y: cy - 1))
-            ctx.stroke(kb, with: .color(Color.white.opacity(0.65)), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+            // Tiny single node status LED on viewport corner
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: cx + 4, y: cy - 35.5, width: 3.0, height: 3.0)),
+                with: .color(working ? Color.green : Color.white.opacity(0.45))
+            )
         }
-        .frame(width: 132, height: 86)
+        .frame(width: 124, height: 80)
     }
 }
 

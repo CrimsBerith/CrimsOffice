@@ -32,7 +32,7 @@ private struct SkipCodableValue: Decodable {}
 // MARK: - API Providers (Kilo, EVREN, OpenRouter, Groq, NVIDIA NIM, Custom)
 
 enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case antigravityCLI, kilo, evren, openRouter, groq, nvidia, custom
+    case antigravityCLI, claude, openai, gemini, kilo, evren, openRouter, groq, nvidia, custom
     var id: String { rawValue }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +43,9 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var displayName: String {
         switch self {
         case .antigravityCLI: return "Antigravity CLI (Gemini 4 Hydrogen)"
+        case .claude: return "Claude (Anthropic)"
+        case .openai: return "ChatGPT (OpenAI)"
+        case .gemini: return "Gemini (Google)"
         case .kilo: return "Kilo Gateway"
         case .evren: return "EVREN (SAYZEK)"
         case .openRouter: return "OpenRouter"
@@ -55,6 +58,9 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var symbolName: String {
         switch self {
         case .antigravityCLI: return "sparkles.rectangle.stack.fill"
+        case .claude: return "sparkles"
+        case .openai: return "cpu.fill"
+        case .gemini: return "atom"
         case .kilo: return "bolt.horizontal.circle.fill"
         case .evren: return "square.stack.3d.up.fill"
         case .openRouter: return "point.3.connected.trianglepath.dotted"
@@ -66,14 +72,244 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var accentHex: String {
         switch self {
-        case .antigravityCLI: return "#4F46E5"
-        case .kilo: return "#F59E0B"
-        case .evren: return "#0EA5E9"
-        case .openRouter: return "#8B5CF6"
-        case .groq: return "#F97316"
-        case .nvidia: return "#76B900"
-        case .custom: return "#EC4899"
+        case .antigravityCLI: return "#64748B"
+        case .claude: return "#818CF8"
+        case .openai: return "#2DD4BF"
+        case .gemini: return "#38BDF8"
+        case .kilo: return "#60A5FA"
+        case .evren: return "#38BDF8"
+        case .openRouter: return "#818CF8"
+        case .groq: return "#94A3B8"
+        case .nvidia: return "#2DD4BF"
+        case .custom: return "#64748B"
         }
+    }
+}
+
+enum ModelSelectionMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case locked
+    case lockedWithFallback
+    case auto
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .locked: return "Tam Kilit"
+        case .lockedWithFallback: return "Yedekli Kilit"
+        case .auto: return "Akıllı Otomatik"
+        }
+    }
+
+    var displayBadge: String {
+        switch self {
+        case .locked: return "🔒 Kilitli"
+        case .lockedWithFallback: return "🔒+ Yedekli"
+        case .auto: return "⚡ Otomatik"
+        }
+    }
+
+    var shortIcon: String {
+        switch self {
+        case .locked: return "🔒"
+        case .lockedWithFallback: return "🔒+"
+        case .auto: return "⚡"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "lockedWithFallback"
+        self = ModelSelectionMode(rawValue: raw) ?? .lockedWithFallback
+    }
+}
+
+struct ProviderCapabilities: Codable, Hashable, Sendable {
+    var supportsExplicitCacheControl: Bool
+    var supportsImplicitCaching: Bool
+    var supportsNativeTools: Bool
+    var supportsParallelToolCalls: Bool
+    var supportsReasoningParam: Bool
+    var supportsServerWebSearch: Bool
+    var supportsURLContext: Bool
+    var supportsVision: Bool
+    var supportsNativePDF: Bool
+    var supportsZDR: Bool
+
+    static func defaults(for kind: ProviderKind, baseURL: String = "") -> ProviderCapabilities {
+        let lowerURL = baseURL.lowercased()
+        let isAnthropicEndpoint = kind == .claude || lowerURL.contains("api.anthropic.com")
+        let isGeminiEndpoint = kind == .gemini || lowerURL.contains("generativelanguage.googleapis.com")
+        let isOpenAIEndpoint = kind == .openai || lowerURL.contains("api.openai.com")
+
+        if isAnthropicEndpoint {
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: true,
+                supportsImplicitCaching: false,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: true,
+                supportsURLContext: true,
+                supportsVision: true,
+                supportsNativePDF: true,
+                supportsZDR: false
+            )
+        }
+        if isGeminiEndpoint {
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: true,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: true,
+                supportsURLContext: true,
+                supportsVision: true,
+                supportsNativePDF: true,
+                supportsZDR: false
+            )
+        }
+        if isOpenAIEndpoint {
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: true,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: true,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: true
+            )
+        }
+        switch kind {
+        case .antigravityCLI:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: true,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: true,
+                supportsURLContext: true,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .openRouter:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: true,
+                supportsImplicitCaching: true,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: true,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: true
+            )
+        case .kilo:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: true,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .evren:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: false,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .groq, .nvidia, .custom, .claude, .openai, .gemini:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: false,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: false,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: false,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        }
+    }
+}
+
+struct OpaqueReasoningState: Codable, Hashable, Sendable {
+    let providerKind: ProviderKind
+    let anthropicSignature: String?
+    let openAIEncryptedItem: String?
+    let geminiThoughtSignature: String?
+
+    init(
+        providerKind: ProviderKind,
+        anthropicSignature: String? = nil,
+        openAIEncryptedItem: String? = nil,
+        geminiThoughtSignature: String? = nil
+    ) {
+        self.providerKind = providerKind
+        self.anthropicSignature = anthropicSignature
+        self.openAIEncryptedItem = openAIEncryptedItem
+        self.geminiThoughtSignature = geminiThoughtSignature
+    }
+
+    var isEmpty: Bool {
+        (anthropicSignature?.isEmpty ?? true)
+            && (openAIEncryptedItem?.isEmpty ?? true)
+            && (geminiThoughtSignature?.isEmpty ?? true)
+    }
+}
+
+struct BudgetPolicy: Codable, Hashable, Sendable {
+    var maxTaskUSD: Double = 0.50
+    var maxDailyUSD: Double = 5.00
+    var maxTokensPerTask: Int = 180_000
+    var maxTurnsPerTask: Int = 25
+    var enableZDR: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case maxTaskUSD, maxDailyUSD, maxTokensPerTask, maxTurnsPerTask, enableZDR
+    }
+
+    init(
+        maxTaskUSD: Double = 0.50,
+        maxDailyUSD: Double = 5.00,
+        maxTokensPerTask: Int = 180_000,
+        maxTurnsPerTask: Int = 25,
+        enableZDR: Bool = false
+    ) {
+        self.maxTaskUSD = maxTaskUSD
+        self.maxDailyUSD = maxDailyUSD
+        self.maxTokensPerTask = maxTokensPerTask
+        self.maxTurnsPerTask = maxTurnsPerTask
+        self.enableZDR = enableZDR
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.maxTaskUSD = max(0.01, (try? c.decodeIfPresent(Double.self, forKey: .maxTaskUSD)) ?? 0.50)
+        self.maxDailyUSD = max(0.05, (try? c.decodeIfPresent(Double.self, forKey: .maxDailyUSD)) ?? 5.00)
+        self.maxTokensPerTask = max(2_000, (try? c.decodeIfPresent(Int.self, forKey: .maxTokensPerTask)) ?? 180_000)
+        self.maxTurnsPerTask = max(1, (try? c.decodeIfPresent(Int.self, forKey: .maxTurnsPerTask)) ?? 25)
+        self.enableZDR = (try? c.decodeIfPresent(Bool.self, forKey: .enableZDR)) ?? false
     }
 }
 
@@ -113,6 +349,7 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
     var evrenTermsAcceptedVersion: String? = nil
     var lastQuotaSummary: String? = nil
     var fallbackProviderId: UUID? = nil
+    var capabilities: ProviderCapabilities = ProviderCapabilities.defaults(for: .custom)
 
     var normalizedBaseURL: String {
         var t = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -168,7 +405,7 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, baseURL, apiKey, authStyle, models, defaultModel, isEnabled, evrenTermsAcceptedVersion, lastQuotaSummary, fallbackProviderId
+        case id, name, kind, baseURL, apiKey, authStyle, models, defaultModel, isEnabled, evrenTermsAcceptedVersion, lastQuotaSummary, fallbackProviderId, capabilities
     }
 
     init(
@@ -183,7 +420,8 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
         isEnabled: Bool = true,
         evrenTermsAcceptedVersion: String? = nil,
         lastQuotaSummary: String? = nil,
-        fallbackProviderId: UUID? = nil
+        fallbackProviderId: UUID? = nil,
+        capabilities: ProviderCapabilities? = nil
     ) {
         self.id = id
         self.name = name
@@ -197,22 +435,149 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
         self.evrenTermsAcceptedVersion = evrenTermsAcceptedVersion
         self.lastQuotaSummary = lastQuotaSummary
         self.fallbackProviderId = fallbackProviderId
+        self.capabilities = capabilities ?? ProviderCapabilities.defaults(for: kind, baseURL: baseURL)
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedName = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "API Sağlayıcısı"
+        let decodedKind = (try? c.decodeIfPresent(ProviderKind.self, forKey: .kind)) ?? .custom
+        let decodedBaseURL = (try? c.decodeIfPresent(String.self, forKey: .baseURL)) ?? ""
         self.id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
-        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "API Sağlayıcısı"
-        self.kind = (try? c.decodeIfPresent(ProviderKind.self, forKey: .kind)) ?? .custom
-        self.baseURL = (try? c.decodeIfPresent(String.self, forKey: .baseURL)) ?? ""
+        self.name = decodedName
+        self.kind = decodedKind
+        self.baseURL = decodedBaseURL
         self.apiKey = (try? c.decodeIfPresent(String.self, forKey: .apiKey)) ?? ""
         self.authStyle = (try? c.decodeIfPresent(AuthHeaderStyle.self, forKey: .authStyle)) ?? .bearer
-        self.models = (try? c.decodeIfPresent([String].self, forKey: .models)) ?? []
+        self.models = (try? c.decodeIfPresent(LossyDecodableArray<String>.self, forKey: .models))?.elements ?? []
         self.defaultModel = (try? c.decodeIfPresent(String.self, forKey: .defaultModel)) ?? ""
         self.isEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? true
         self.evrenTermsAcceptedVersion = try? c.decodeIfPresent(String.self, forKey: .evrenTermsAcceptedVersion)
         self.lastQuotaSummary = try? c.decodeIfPresent(String.self, forKey: .lastQuotaSummary)
         self.fallbackProviderId = try? c.decodeIfPresent(UUID.self, forKey: .fallbackProviderId)
+        self.capabilities = (try? c.decodeIfPresent(ProviderCapabilities.self, forKey: .capabilities))
+            ?? ProviderCapabilities.defaults(for: decodedKind, baseURL: decodedBaseURL)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(baseURL, forKey: .baseURL)
+        // ConfigStore scrubs apiKey before writing config-v4.json when KeychainStore persists it.
+        try c.encode(apiKey, forKey: .apiKey)
+        try c.encode(authStyle, forKey: .authStyle)
+        try c.encode(models, forKey: .models)
+        try c.encode(defaultModel, forKey: .defaultModel)
+        try c.encode(isEnabled, forKey: .isEnabled)
+        try c.encodeIfPresent(evrenTermsAcceptedVersion, forKey: .evrenTermsAcceptedVersion)
+        try c.encodeIfPresent(lastQuotaSummary, forKey: .lastQuotaSummary)
+        try c.encodeIfPresent(fallbackProviderId, forKey: .fallbackProviderId)
+        try c.encode(capabilities, forKey: .capabilities)
+    }
+
+    static func presetProvider(for kind: ProviderKind, apiKey: String = "") -> APIProviderConfig {
+        switch kind {
+        case .claude:
+            return APIProviderConfig(
+                name: "Claude (Anthropic)",
+                kind: .claude,
+                baseURL: "https://api.anthropic.com/v1",
+                apiKey: apiKey,
+                authStyle: .xApiKey,
+                models: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+                defaultModel: "claude-sonnet-4-6"
+            )
+        case .openai:
+            return APIProviderConfig(
+                name: "OpenAI",
+                kind: .openai,
+                baseURL: "https://api.openai.com/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["gpt-5.4", "gpt-5.4-mini", "o4-mini"],
+                defaultModel: "gpt-5.4"
+            )
+        case .gemini:
+            return APIProviderConfig(
+                name: "Gemini (Google AI)",
+                kind: .gemini,
+                baseURL: "https://generativelanguage.googleapis.com/v1beta",
+                apiKey: apiKey,
+                authStyle: .xApiKey,
+                models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+                defaultModel: "gemini-2.5-flash"
+            )
+        case .openRouter:
+            return APIProviderConfig(
+                name: "OpenRouter",
+                kind: .openRouter,
+                baseURL: "https://openrouter.ai/api/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["anthropic/claude-sonnet-4.6", "google/gemini-2.5-flash", "deepseek/deepseek-r1:free"],
+                defaultModel: "anthropic/claude-sonnet-4.6"
+            )
+        case .kilo:
+            return APIProviderConfig(
+                name: "Kilo Gateway",
+                kind: .kilo,
+                baseURL: "https://api.kilo.ai/api/gateway",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["kilo-auto/free"],
+                defaultModel: "kilo-auto/free"
+            )
+        case .evren:
+            return APIProviderConfig(
+                name: "EVREN (SAYZEK)",
+                kind: .evren,
+                baseURL: "https://evren-llmapi.ssyz.org.tr/v1",
+                apiKey: apiKey,
+                authStyle: .bearerAndXApiKey,
+                models: ["deepseek-v4.1-flash", "qwen3.8-flash-next", "gemma-4-31b", "glm-5.3", "qwen3-vl-30b"],
+                defaultModel: "deepseek-v4.1-flash"
+            )
+        case .groq:
+            return APIProviderConfig(
+                name: "Groq Cloud",
+                kind: .groq,
+                baseURL: "https://api.groq.com/openai/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["llama-3.3-70b-versatile"],
+                defaultModel: "llama-3.3-70b-versatile"
+            )
+        case .nvidia:
+            return APIProviderConfig(
+                name: "NVIDIA NIM",
+                kind: .nvidia,
+                baseURL: "https://integrate.api.nvidia.com/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["deepseek-ai/deepseek-v3.2"],
+                defaultModel: "deepseek-ai/deepseek-v3.2"
+            )
+        case .antigravityCLI:
+            return APIProviderConfig(
+                name: "Antigravity CLI (Gemini 4 Hydrogen)",
+                kind: .antigravityCLI,
+                baseURL: resolveAntigravityCLIPath() ?? "~/.local/bin/agy",
+                apiKey: "",
+                authStyle: .none,
+                models: ["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "claude-sonnet-4-6"],
+                defaultModel: "gemini-4-hydrogen-xhigh"
+            )
+        case .custom:
+            return APIProviderConfig(
+                name: "Özel OpenAI-Uyumlu API",
+                kind: .custom,
+                baseURL: "https://api.example.com/v1",
+                apiKey: apiKey,
+                authStyle: .bearer
+            )
+        }
     }
 
     /// Deduplicates `models` while preserving display order (prevents SwiftUI ForEach/Picker duplicate-ID warnings).
@@ -428,6 +793,51 @@ struct AgentSkill: Identifiable, Codable, Hashable, Sendable {
     var sourcePath: String
     var isEnabled: Bool
     var triggers: [String]
+    var license: String? = nil
+    var compatibility: String? = nil
+    var allowedTools: [String] = []
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, description, body, sourcePath, isEnabled, triggers, license, compatibility, allowedTools
+    }
+
+    init(
+        id: String,
+        name: String,
+        description: String,
+        body: String,
+        sourcePath: String,
+        isEnabled: Bool,
+        triggers: [String],
+        license: String? = nil,
+        compatibility: String? = nil,
+        allowedTools: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.body = body
+        self.sourcePath = sourcePath
+        self.isEnabled = isEnabled
+        self.triggers = triggers
+        self.license = license
+        self.compatibility = compatibility
+        self.allowedTools = allowedTools
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? self.id
+        self.description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+        self.body = (try? c.decodeIfPresent(String.self, forKey: .body)) ?? ""
+        self.sourcePath = (try? c.decodeIfPresent(String.self, forKey: .sourcePath)) ?? ""
+        self.isEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? false
+        self.triggers = (try? c.decodeIfPresent([String].self, forKey: .triggers)) ?? []
+        self.license = try? c.decodeIfPresent(String.self, forKey: .license)
+        self.compatibility = try? c.decodeIfPresent(String.self, forKey: .compatibility)
+        self.allowedTools = (try? c.decodeIfPresent([String].self, forKey: .allowedTools)) ?? []
+    }
 }
 
 // MARK: - Service Connectors, MCP & GitHub Ecosystem
@@ -569,16 +979,20 @@ struct ServiceConnector: Identifiable, Codable, Hashable, Sendable {
         self.lastCheckedAt = lastCheckedAt
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, slug, name, category, description, transport, endpointOrCommand, arguments, authType, authHeaderName, secretEnvName, apiKey, sourceRepoURL, docsURL, isEnabled, isVerifiedReady, discoveredTools, lastStatusMessage, lastCheckedAt
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
         self.slug = (try? c.decodeIfPresent(String.self, forKey: .slug)) ?? "custom"
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Özel Connector"
-        self.category = (try? c.decodeIfPresent(String.self, forKey: .category)) ?? "Genel"
+        self.category = (try? c.decodeIfPresent(String.self, forKey: .category)) ?? "Bulut & Web"
         self.description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
         self.transport = (try? c.decodeIfPresent(ConnectorTransport.self, forKey: .transport)) ?? .restAPI
         self.endpointOrCommand = (try? c.decodeIfPresent(String.self, forKey: .endpointOrCommand)) ?? ""
-        self.arguments = (try? c.decodeIfPresent([String].self, forKey: .arguments)) ?? []
+        self.arguments = (try? c.decodeIfPresent(LossyDecodableArray<String>.self, forKey: .arguments))?.elements ?? []
         self.authType = (try? c.decodeIfPresent(ConnectorAuthType.self, forKey: .authType)) ?? .bearerToken
         self.authHeaderName = (try? c.decodeIfPresent(String.self, forKey: .authHeaderName)) ?? "Authorization"
         self.secretEnvName = (try? c.decodeIfPresent(String.self, forKey: .secretEnvName)) ?? "API_TOKEN"
@@ -588,8 +1002,31 @@ struct ServiceConnector: Identifiable, Codable, Hashable, Sendable {
         self.isEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? true
         self.isVerifiedReady = (try? c.decodeIfPresent(Bool.self, forKey: .isVerifiedReady)) ?? false
         self.discoveredTools = (try? c.decodeIfPresent(LossyDecodableArray<ConnectorToolSpec>.self, forKey: .discoveredTools))?.elements ?? []
-        self.lastStatusMessage = (try? c.decodeIfPresent(String.self, forKey: .lastStatusMessage)) ?? "Hazır"
+        self.lastStatusMessage = (try? c.decodeIfPresent(String.self, forKey: .lastStatusMessage)) ?? "Hazır (Yapılandırılabilir)"
         self.lastCheckedAt = try? c.decodeIfPresent(Date.self, forKey: .lastCheckedAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(slug, forKey: .slug)
+        try c.encode(name, forKey: .name)
+        try c.encode(category, forKey: .category)
+        try c.encode(description, forKey: .description)
+        try c.encode(transport, forKey: .transport)
+        try c.encode(endpointOrCommand, forKey: .endpointOrCommand)
+        try c.encode(arguments, forKey: .arguments)
+        try c.encode(authType, forKey: .authType)
+        try c.encode(authHeaderName, forKey: .authHeaderName)
+        try c.encode(secretEnvName, forKey: .secretEnvName)
+        // Intentionally omit `apiKey` from JSON encoding so connector tokens never leak to disk.
+        try c.encode(sourceRepoURL, forKey: .sourceRepoURL)
+        try c.encode(docsURL, forKey: .docsURL)
+        try c.encode(isEnabled, forKey: .isEnabled)
+        try c.encode(isVerifiedReady, forKey: .isVerifiedReady)
+        try c.encode(discoveredTools, forKey: .discoveredTools)
+        try c.encode(lastStatusMessage, forKey: .lastStatusMessage)
+        try c.encodeIfPresent(lastCheckedAt, forKey: .lastCheckedAt)
     }
 
     static func builtInCatalog() -> [ServiceConnector] {
@@ -858,12 +1295,13 @@ struct FileEditRecord: Identifiable, Codable, Hashable, Sendable {
     var wasNewFile: Bool
     var summary: String
     var rolledBack: Bool = false
+    var editGroupId: UUID? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, timestamp, agentName, relativePath, backupPath, wasNewFile, summary, rolledBack
+        case id, timestamp, agentName, relativePath, backupPath, wasNewFile, summary, rolledBack, editGroupId
     }
 
-    init(id: UUID = UUID(), timestamp: Date = Date(), agentName: String, relativePath: String, backupPath: String, wasNewFile: Bool, summary: String, rolledBack: Bool = false) {
+    init(id: UUID = UUID(), timestamp: Date = Date(), agentName: String, relativePath: String, backupPath: String, wasNewFile: Bool, summary: String, rolledBack: Bool = false, editGroupId: UUID? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.agentName = agentName
@@ -872,6 +1310,7 @@ struct FileEditRecord: Identifiable, Codable, Hashable, Sendable {
         self.wasNewFile = wasNewFile
         self.summary = summary
         self.rolledBack = rolledBack
+        self.editGroupId = editGroupId
     }
 
     init(from decoder: Decoder) throws {
@@ -884,6 +1323,7 @@ struct FileEditRecord: Identifiable, Codable, Hashable, Sendable {
         self.wasNewFile = (try? c.decodeIfPresent(Bool.self, forKey: .wasNewFile)) ?? false
         self.summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? ""
         self.rolledBack = (try? c.decodeIfPresent(Bool.self, forKey: .rolledBack)) ?? false
+        self.editGroupId = try? c.decodeIfPresent(UUID.self, forKey: .editGroupId)
     }
 }
 
@@ -1002,6 +1442,15 @@ struct ToolCallRecord: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+struct ChatAttachment: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID = UUID()
+    var fileName: String
+    var mimeType: String
+    var localPath: String
+    var base64Preview: String? = nil
+    var sizeBytes: Int = 0
+}
+
 struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
     var role: String
@@ -1013,8 +1462,27 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var latencyMs: Int? = nil
     var toolCalls: [ToolCallRecord] = []
     var usedFallback: Bool = false
+    var attachments: [ChatAttachment] = []
+    var toolCallId: String? = nil
+    var toolName: String? = nil
+    var opaqueReasoning: OpaqueReasoningState? = nil
 
-    init(id: UUID = UUID(), role: String, content: String, reasoning: String? = nil, timestamp: Date = Date(), modelUsed: String? = nil, providerName: String? = nil, latencyMs: Int? = nil, toolCalls: [ToolCallRecord] = [], usedFallback: Bool = false) {
+    init(
+        id: UUID = UUID(),
+        role: String,
+        content: String,
+        reasoning: String? = nil,
+        timestamp: Date = Date(),
+        modelUsed: String? = nil,
+        providerName: String? = nil,
+        latencyMs: Int? = nil,
+        toolCalls: [ToolCallRecord] = [],
+        usedFallback: Bool = false,
+        attachments: [ChatAttachment] = [],
+        toolCallId: String? = nil,
+        toolName: String? = nil,
+        opaqueReasoning: OpaqueReasoningState? = nil
+    ) {
         self.id = id
         self.role = role
         self.content = content
@@ -1025,10 +1493,14 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.latencyMs = latencyMs
         self.toolCalls = toolCalls
         self.usedFallback = usedFallback
+        self.attachments = attachments
+        self.toolCallId = toolCallId
+        self.toolName = toolName
+        self.opaqueReasoning = opaqueReasoning
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, role, content, reasoning, timestamp, modelUsed, providerName, latencyMs, toolCalls, usedFallback
+        case id, role, content, reasoning, timestamp, modelUsed, providerName, latencyMs, toolCalls, usedFallback, attachments, toolCallId, toolName, opaqueReasoning
     }
 
     init(from decoder: Decoder) throws {
@@ -1043,6 +1515,10 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
         self.latencyMs = try? container.decodeIfPresent(Int.self, forKey: .latencyMs)
         self.toolCalls = (try? container.decodeIfPresent(LossyDecodableArray<ToolCallRecord>.self, forKey: .toolCalls))?.elements ?? []
         self.usedFallback = (try? container.decodeIfPresent(Bool.self, forKey: .usedFallback)) ?? false
+        self.attachments = (try? container.decodeIfPresent(LossyDecodableArray<ChatAttachment>.self, forKey: .attachments))?.elements ?? []
+        self.toolCallId = try? container.decodeIfPresent(String.self, forKey: .toolCallId)
+        self.toolName = try? container.decodeIfPresent(String.self, forKey: .toolName)
+        self.opaqueReasoning = try? container.decodeIfPresent(OpaqueReasoningState.self, forKey: .opaqueReasoning)
     }
 }
 
@@ -1097,14 +1573,6 @@ struct AgentRoleTemplate: Identifiable, Codable, Hashable, Sendable {
     static func defaultTemplates() -> [AgentRoleTemplate] {
         [
             AgentRoleTemplate(
-                name: "Kodcu",
-                title: "Kıdemli Swift/macOS & Full-Stack Mühendisi",
-                emoji: "⚡️",
-                accentHex: "#A855F7",
-                prompt: "Sen kıdemli bir macOS/iOS (Swift, SwiftUI, AppKit) ve Full-Stack yazılım mühendisisin. Temiz, güvenli, derlenebilir ve SOLID prensiplerine uygun kod üretirsin. Doğrudan dosyalara güvenli kod yazar ve yama uygularsın.",
-                defaultModelKeyword: "deepseek"
-            ),
-            AgentRoleTemplate(
                 name: "Mimar",
                 title: "Yazılım Sistem Mimarı & Teknik Lider",
                 emoji: "🧠",
@@ -1113,34 +1581,50 @@ struct AgentRoleTemplate: Identifiable, Codable, Hashable, Sendable {
                 defaultModelKeyword: "glm"
             ),
             AgentRoleTemplate(
+                name: "Araştırmacı",
+                title: "Derin Araştırma & Bilgi Sentez Ajanı",
+                emoji: "🔭",
+                accentHex: "#60A5FA",
+                prompt: "Sen titiz bir AI araştırma ajanısın. Kod tabanını, dökümantasyonları, hafıza indeksini ve web/API kaynaklarını kanıt odaklı tarar, doğrulanmış bulguları sentezlersin.",
+                defaultModelKeyword: "qwen"
+            ),
+            AgentRoleTemplate(
+                name: "Kodcu",
+                title: "Kıdemli Swift/macOS & Full-Stack Mühendisi",
+                emoji: "⚡️",
+                accentHex: "#818CF8",
+                prompt: "Sen kıdemli bir macOS/iOS (Swift, SwiftUI, AppKit) ve Full-Stack yazılım mühendisisin. Temiz, güvenli, derlenebilir ve SOLID prensiplerine uygun kod üretirsin. Doğrudan dosyalara güvenli kod yazar ve yama uygularsın.",
+                defaultModelKeyword: "deepseek"
+            ),
+            AgentRoleTemplate(
                 name: "Denetçi",
                 title: "Güvenlik, QA & Kod Denetçisi",
                 emoji: "🛡️",
-                accentHex: "#F59E0B",
+                accentHex: "#2DD4BF",
                 prompt: "Sen titiz bir QA ve güvenlik denetçisisin. Kodlardaki race condition, crash riski, bellek sızıntısı ve mimari açıkları yakalarsın. Kodların test ve derleme doğrulamasını sağlarsın.",
                 defaultModelKeyword: "glm"
             ),
             AgentRoleTemplate(
                 name: "Tasarımcı",
                 title: "Apple HIG & macOS/iOS UI/UX Tasarımcısı",
-                emoji: "🎨",
-                accentHex: "#EC4899",
+                emoji: "◈",
+                accentHex: "#94A3B8",
                 prompt: "Sen Apple HIG (Human Interface Guidelines) standartlarında uzmanlaşmış kıdemli bir UI/UX tasarımcısısın. Akıcı, erişilebilir ve estetik SwiftUI bileşenleri tasarlarsın.",
                 defaultModelKeyword: "gemma"
             ),
             AgentRoleTemplate(
                 name: "DevOps",
                 title: "DevOps, Build & CI/CD Uzmanı",
-                emoji: "🚀",
-                accentHex: "#10B981",
+                emoji: "⚙️",
+                accentHex: "#64748B",
                 prompt: "Sen derleme hatasızlığı, build scriptleri, paketleme, test otomasyonu ve sistem entegrasyonu konusunda uzman bir DevOps mühendisisin. Derleme sorunlarını kökünden çözersin.",
                 defaultModelKeyword: "qwen"
             ),
             AgentRoleTemplate(
-                name: "Hata Ayıklayıcı",
+                name: "Analist",
                 title: "Hata Ayıklayıcı & Performans Analisti",
-                emoji: "🔍",
-                accentHex: "#6366F1",
+                emoji: "📊",
+                accentHex: "#60A5FA",
                 prompt: "Sen derinlemesine hata ayıklama (debugging), log analizi, stack trace çözümü ve performans optimizasyonu uzmanısın. Karmaşık bug'ları adım adım izler ve kök sebebi çözersin.",
                 defaultModelKeyword: "qwen"
             )
@@ -1169,16 +1653,18 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
     var completedTasks: Int = 0
     var fallbackModelIds: [String] = []
     var agyConversationId: String? = nil
+    var modelSelectionMode: ModelSelectionMode = .lockedWithFallback
+    var lastAutoSwitchAt: Date? = nil
 
     // Backward-compatibility support for older configs
     var level: Int { 1 }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, title, emoji, avatarAsset, symbolName, accentHex, providerId, modelId, systemPrompt, temperature, deskPosition, currentPosition, currentZone, status, statusBubble, messages, completedTasks, fallbackModelIds, agyConversationId
+        case id, name, title, emoji, avatarAsset, symbolName, accentHex, providerId, modelId, systemPrompt, temperature, deskPosition, currentPosition, currentZone, status, statusBubble, messages, completedTasks, fallbackModelIds, agyConversationId, modelSelectionMode, lastAutoSwitchAt
         case xp, level, learnedNotes
     }
 
-    init(id: UUID = UUID(), name: String, title: String, emoji: String, avatarAsset: String, symbolName: String, accentHex: String, providerId: UUID, modelId: String, systemPrompt: String, temperature: Double = 0.5, deskPosition: Point2D, currentPosition: Point2D, currentZone: OfficeZone = .desk, status: AgentStatus = .idle, statusBubble: String = "Görev bekliyor...", messages: [ChatMessage] = [], completedTasks: Int = 0, fallbackModelIds: [String] = [], agyConversationId: String? = nil) {
+    init(id: UUID = UUID(), name: String, title: String, emoji: String, avatarAsset: String, symbolName: String, accentHex: String, providerId: UUID, modelId: String, systemPrompt: String, temperature: Double = 0.5, deskPosition: Point2D, currentPosition: Point2D, currentZone: OfficeZone = .desk, status: AgentStatus = .idle, statusBubble: String = "Görev bekliyor...", messages: [ChatMessage] = [], completedTasks: Int = 0, fallbackModelIds: [String] = [], agyConversationId: String? = nil, modelSelectionMode: ModelSelectionMode = .lockedWithFallback, lastAutoSwitchAt: Date? = nil) {
         self.id = id
         self.name = name
         self.title = title
@@ -1199,6 +1685,8 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
         self.completedTasks = completedTasks
         self.fallbackModelIds = fallbackModelIds
         self.agyConversationId = agyConversationId
+        self.modelSelectionMode = modelSelectionMode
+        self.lastAutoSwitchAt = lastAutoSwitchAt
     }
 
     init(from decoder: Decoder) throws {
@@ -1222,8 +1710,10 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
         self.statusBubble = (try? c.decodeIfPresent(String.self, forKey: .statusBubble)) ?? "Görev bekliyor..."
         self.messages = (try? c.decodeIfPresent(LossyDecodableArray<ChatMessage>.self, forKey: .messages))?.elements ?? []
         self.completedTasks = max(0, (try? c.decodeIfPresent(Int.self, forKey: .completedTasks)) ?? 0)
-        self.fallbackModelIds = (try? c.decodeIfPresent([String].self, forKey: .fallbackModelIds)) ?? []
+        self.fallbackModelIds = (try? c.decodeIfPresent(LossyDecodableArray<String>.self, forKey: .fallbackModelIds))?.elements ?? []
         self.agyConversationId = try? c.decodeIfPresent(String.self, forKey: .agyConversationId)
+        self.modelSelectionMode = (try? c.decodeIfPresent(ModelSelectionMode.self, forKey: .modelSelectionMode)) ?? .lockedWithFallback
+        self.lastAutoSwitchAt = try? c.decodeIfPresent(Date.self, forKey: .lastAutoSwitchAt)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1248,6 +1738,8 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
         try c.encode(completedTasks, forKey: .completedTasks)
         try c.encode(fallbackModelIds, forKey: .fallbackModelIds)
         try c.encodeIfPresent(agyConversationId, forKey: .agyConversationId)
+        try c.encode(modelSelectionMode, forKey: .modelSelectionMode)
+        try c.encodeIfPresent(lastAutoSwitchAt, forKey: .lastAutoSwitchAt)
     }
 
     static func defaultAgents(antigravityId: UUID?, evrenId: UUID) -> [OfficeAgent] {
@@ -1259,9 +1751,9 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
                 name: "Atlas",
                 title: "Sistem Mimarı & Ajan Kaynakları (AR) Direktörü",
                 emoji: "🧠",
-                avatarAsset: "bikini_crimson",
-                symbolName: "cpu.fill",
-                accentHex: "#E11D48",
+                avatarAsset: "ai_architect_brain",
+                symbolName: "brain.head.profile",
+                accentHex: "#38BDF8",
                 providerId: targetProvId,
                 modelId: targetModel,
                 systemPrompt: """
@@ -1390,7 +1882,7 @@ struct ActivityLogEntry: Identifiable, Codable, Hashable, Sendable {
 }
 
 struct AppConfig: Codable, Sendable {
-    var schemaVersion: Int = 3
+    var schemaVersion: Int = 4
     var providers: [APIProviderConfig]
     var agents: [OfficeAgent]
     var workspacePath: String
@@ -1419,14 +1911,18 @@ struct AppConfig: Codable, Sendable {
     var cronJobs: [OfficeCronJob] = []
     var telegramChatId: String = ""
     var telegramNotifyEnabled: Bool = false
-    var useIllustratedFloorBackdrop: Bool = true
+    var useIllustratedFloorBackdrop: Bool = false
+    var activeSprintSession: AutonomousSprintSession? = nil
+    var budgetPolicy: BudgetPolicy = BudgetPolicy()
+    var enableZDR: Bool = false
+    var evrenMaxConcurrency: Int = 4
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, providers, agents, workspacePath, openClawHomePath, cavemanMode, enableRTKProxy, enableLocalTools, allowFileWrites, autoVerifyBuild, customBuildCommand, autoSelfImprove, injectAgentsMD, injectOpenClawMemory, injectGraphifyReport, enabledSkillIds, enableAmbientMovement, enableSocialChatter, enableStreaming, fileEdits, roleTemplates, activePlanGoal, planTasks, connectors, browserHomeURL, allowBrowserLocalNetwork, cronJobs, telegramChatId, telegramNotifyEnabled, useIllustratedFloorBackdrop
+        case schemaVersion, providers, agents, workspacePath, openClawHomePath, cavemanMode, enableRTKProxy, enableLocalTools, allowFileWrites, autoVerifyBuild, customBuildCommand, autoSelfImprove, injectAgentsMD, injectOpenClawMemory, injectGraphifyReport, enabledSkillIds, enableAmbientMovement, enableSocialChatter, enableStreaming, fileEdits, roleTemplates, activePlanGoal, planTasks, connectors, browserHomeURL, allowBrowserLocalNetwork, cronJobs, telegramChatId, telegramNotifyEnabled, useIllustratedFloorBackdrop, activeSprintSession, budgetPolicy, enableZDR, evrenMaxConcurrency
     }
 
     init(
-        schemaVersion: Int = 3,
+        schemaVersion: Int = 4,
         providers: [APIProviderConfig],
         agents: [OfficeAgent],
         workspacePath: String,
@@ -1455,7 +1951,11 @@ struct AppConfig: Codable, Sendable {
         cronJobs: [OfficeCronJob] = [],
         telegramChatId: String = "",
         telegramNotifyEnabled: Bool = false,
-        useIllustratedFloorBackdrop: Bool = true
+        useIllustratedFloorBackdrop: Bool = false,
+        activeSprintSession: AutonomousSprintSession? = nil,
+        budgetPolicy: BudgetPolicy = BudgetPolicy(),
+        enableZDR: Bool = false,
+        evrenMaxConcurrency: Int = 4
     ) {
         self.schemaVersion = schemaVersion
         self.providers = providers
@@ -1487,17 +1987,28 @@ struct AppConfig: Codable, Sendable {
         self.telegramChatId = telegramChatId
         self.telegramNotifyEnabled = telegramNotifyEnabled
         self.useIllustratedFloorBackdrop = useIllustratedFloorBackdrop
+        self.activeSprintSession = activeSprintSession
+        self.budgetPolicy = budgetPolicy
+        self.enableZDR = enableZDR
+        self.evrenMaxConcurrency = evrenMaxConcurrency
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // Missing schemaVersion identifies legacy v1 configs so ConfigStore can run one-time migration.
         self.schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? 1
-        let decodedProviders = (try? c.decodeIfPresent(LossyDecodableArray<APIProviderConfig>.self, forKey: .providers))?.elements ?? []
-        self.providers = decodedProviders.isEmpty ? APIProviderConfig.defaultProviders() : decodedProviders
+        if c.contains(.providers),
+           let decodedProviders = (try? c.decodeIfPresent(LossyDecodableArray<APIProviderConfig>.self, forKey: .providers))?.elements {
+            self.providers = decodedProviders
+        } else {
+            self.providers = APIProviderConfig.defaultProviders()
+        }
         self.agents = (try? c.decodeIfPresent(LossyDecodableArray<OfficeAgent>.self, forKey: .agents))?.elements ?? []
         self.workspacePath = (try? c.decodeIfPresent(String.self, forKey: .workspacePath)) ?? Self.detectDefaultWorkspacePath()
-        self.openClawHomePath = (try? c.decodeIfPresent(String.self, forKey: .openClawHomePath)) ?? ""
+        let rawOpenClawHome = (try? c.decodeIfPresent(String.self, forKey: .openClawHomePath))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.openClawHomePath = rawOpenClawHome.isEmpty
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".openclaw/workspace").path
+            : rawOpenClawHome
         self.cavemanMode = (try? c.decodeIfPresent(CavemanMode.self, forKey: .cavemanMode)) ?? .full
         self.enableRTKProxy = (try? c.decodeIfPresent(Bool.self, forKey: .enableRTKProxy)) ?? true
         self.enableLocalTools = (try? c.decodeIfPresent(Bool.self, forKey: .enableLocalTools)) ?? true
@@ -1508,26 +2019,40 @@ struct AppConfig: Codable, Sendable {
         self.injectAgentsMD = (try? c.decodeIfPresent(Bool.self, forKey: .injectAgentsMD)) ?? true
         self.injectOpenClawMemory = (try? c.decodeIfPresent(Bool.self, forKey: .injectOpenClawMemory)) ?? true
         self.injectGraphifyReport = (try? c.decodeIfPresent(Bool.self, forKey: .injectGraphifyReport)) ?? true
-        let decodedSkills = (try? c.decodeIfPresent([String].self, forKey: .enabledSkillIds)) ?? []
-        self.enabledSkillIds = decodedSkills.isEmpty
-            ? ["rtk-proxy", "graphify", "caveman", "swift-audit", "self-evolution", "ecosystem-scout", "swarms"]
-            : decodedSkills
+        if c.contains(.enabledSkillIds),
+           let decodedSkills = (try? c.decodeIfPresent(LossyDecodableArray<String>.self, forKey: .enabledSkillIds))?.elements {
+            self.enabledSkillIds = decodedSkills
+        } else {
+            self.enabledSkillIds = ["rtk-proxy", "graphify", "caveman", "swift-audit", "self-evolution", "ecosystem-scout", "swarms"]
+        }
         self.enableAmbientMovement = (try? c.decodeIfPresent(Bool.self, forKey: .enableAmbientMovement)) ?? true
         self.enableSocialChatter = (try? c.decodeIfPresent(Bool.self, forKey: .enableSocialChatter)) ?? true
         self.enableStreaming = (try? c.decodeIfPresent(Bool.self, forKey: .enableStreaming)) ?? true
         self.fileEdits = (try? c.decodeIfPresent(LossyDecodableArray<FileEditRecord>.self, forKey: .fileEdits))?.elements ?? []
-        let decodedTemplates = (try? c.decodeIfPresent(LossyDecodableArray<AgentRoleTemplate>.self, forKey: .roleTemplates))?.elements ?? []
-        self.roleTemplates = decodedTemplates.isEmpty ? AgentRoleTemplate.defaultTemplates() : decodedTemplates
+        if c.contains(.roleTemplates),
+           let decodedTemplates = (try? c.decodeIfPresent(LossyDecodableArray<AgentRoleTemplate>.self, forKey: .roleTemplates))?.elements {
+            self.roleTemplates = decodedTemplates
+        } else {
+            self.roleTemplates = AgentRoleTemplate.defaultTemplates()
+        }
         self.activePlanGoal = (try? c.decodeIfPresent(String.self, forKey: .activePlanGoal)) ?? ""
         self.planTasks = (try? c.decodeIfPresent(LossyDecodableArray<OfficePlanTask>.self, forKey: .planTasks))?.elements ?? []
-        let decodedConnectors = (try? c.decodeIfPresent(LossyDecodableArray<ServiceConnector>.self, forKey: .connectors))?.elements ?? []
-        self.connectors = decodedConnectors.isEmpty ? ServiceConnector.builtInCatalog() : decodedConnectors
+        if c.contains(.connectors),
+           let decodedConnectors = (try? c.decodeIfPresent(LossyDecodableArray<ServiceConnector>.self, forKey: .connectors))?.elements {
+            self.connectors = decodedConnectors
+        } else {
+            self.connectors = ServiceConnector.builtInCatalog()
+        }
         self.browserHomeURL = (try? c.decodeIfPresent(String.self, forKey: .browserHomeURL)) ?? "https://developers.hostinger.com"
         self.allowBrowserLocalNetwork = (try? c.decodeIfPresent(Bool.self, forKey: .allowBrowserLocalNetwork)) ?? true
         self.cronJobs = (try? c.decodeIfPresent(LossyDecodableArray<OfficeCronJob>.self, forKey: .cronJobs))?.elements ?? []
         self.telegramChatId = (try? c.decodeIfPresent(String.self, forKey: .telegramChatId)) ?? ""
         self.telegramNotifyEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .telegramNotifyEnabled)) ?? false
-        self.useIllustratedFloorBackdrop = (try? c.decodeIfPresent(Bool.self, forKey: .useIllustratedFloorBackdrop)) ?? true
+        self.useIllustratedFloorBackdrop = (try? c.decodeIfPresent(Bool.self, forKey: .useIllustratedFloorBackdrop)) ?? false
+        self.activeSprintSession = try? c.decodeIfPresent(AutonomousSprintSession.self, forKey: .activeSprintSession)
+        self.budgetPolicy = (try? c.decodeIfPresent(BudgetPolicy.self, forKey: .budgetPolicy)) ?? BudgetPolicy()
+        self.enableZDR = (try? c.decodeIfPresent(Bool.self, forKey: .enableZDR)) ?? false
+        self.evrenMaxConcurrency = max(1, min(8, (try? c.decodeIfPresent(Int.self, forKey: .evrenMaxConcurrency)) ?? 4))
     }
 
     static func detectDefaultWorkspacePath() -> String {
@@ -1557,7 +2082,7 @@ struct AppConfig: Codable, Sendable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let wsPath = detectDefaultWorkspacePath()
         return AppConfig(
-            schemaVersion: 3,
+            schemaVersion: 4,
             providers: provs,
             agents: OfficeAgent.defaultAgents(antigravityId: agyId, evrenId: evrenId),
             workspacePath: wsPath,
@@ -1584,7 +2109,7 @@ struct AppConfig: Codable, Sendable {
     }
 }
 
-// MARK: - Crims Office Chibi Avatars & OpenClaw / OpenClaw-Office Parity Models
+// MARK: - Crims Office Role-Based AI Agent Emblems & OpenClaw-Office Parity Models
 
 struct OfficeAvatarPreset: Identifiable, Hashable, Sendable {
     let assetName: String
@@ -1593,20 +2118,56 @@ struct OfficeAvatarPreset: Identifiable, Hashable, Sendable {
     var id: String { assetName }
 
     static let allPresets: [OfficeAvatarPreset] = [
-        OfficeAvatarPreset(assetName: "bikini_crimson", label: "Kızıl Hoodie · Lead", accentHex: "#E11D48"),
-        OfficeAvatarPreset(assetName: "bikini_cyan", label: "Turuncu Aloha · QA", accentHex: "#06B6D4"),
-        OfficeAvatarPreset(assetName: "bikini_mint", label: "Sarı Saç · Mimar", accentHex: "#10B981"),
-        OfficeAvatarPreset(assetName: "bikini_lavender", label: "Mor At Kuyruğu · UI/UX", accentHex: "#A855F7"),
-        OfficeAvatarPreset(assetName: "bikini_gold", label: "Denim Gözlük · Analist", accentHex: "#F59E0B"),
-        OfficeAvatarPreset(assetName: "bikini_coral", label: "Mercan Bob · Frontend", accentHex: "#FB7185"),
-        OfficeAvatarPreset(assetName: "bikini_cobalt", label: "Kobalt Vizör · Sistem", accentHex: "#3B82F6"),
-        OfficeAvatarPreset(assetName: "bikini_rosegold", label: "Rose Gold · AI Lab", accentHex: "#EC4899"),
-        OfficeAvatarPreset(assetName: "bikini_ruby", label: "Yakut Siyah · Güvenlik", accentHex: "#DC2626"),
-        OfficeAvatarPreset(assetName: "bikini_emerald", label: "Zümrüt Hoodie · Cloud", accentHex: "#14B8A6")
+        OfficeAvatarPreset(assetName: "ai_architect_brain", label: "Mimar · Nöral Çekirdek", accentHex: "#38BDF8"),
+        OfficeAvatarPreset(assetName: "ai_researcher_lens", label: "Araştırmacı · Optik Mercek", accentHex: "#60A5FA"),
+        OfficeAvatarPreset(assetName: "ai_coder_kernel", label: "Kodcu · Sözdizimi Küpü", accentHex: "#818CF8"),
+        OfficeAvatarPreset(assetName: "ai_auditor_shield", label: "Denetçi · Kalkan Kafesi", accentHex: "#2DD4BF"),
+        OfficeAvatarPreset(assetName: "ai_orchestrator_nexus", label: "Orkestratör · Nexus", accentHex: "#38BDF8"),
+        OfficeAvatarPreset(assetName: "ai_analyst_graph", label: "Analist · Graf Topoloji", accentHex: "#94A3B8"),
+        OfficeAvatarPreset(assetName: "ai_designer_prism", label: "Tasarımcı · Prizma", accentHex: "#818CF8"),
+        OfficeAvatarPreset(assetName: "ai_devops_cluster", label: "DevOps · Küme Modülü", accentHex: "#64748B"),
+        OfficeAvatarPreset(assetName: "ai_browser_orbital", label: "Web · Orbital Sensör", accentHex: "#38BDF8"),
+        OfficeAvatarPreset(assetName: "ai_synth_resonator", label: "Otomasyon · Rezonatör", accentHex: "#2DD4BF")
     ]
 
     static func defaultAsset(forIndex index: Int) -> String {
         allPresets[abs(index) % allPresets.count].assetName
+    }
+
+    static func recommendedPreset(forName name: String, title: String, fallbackIndex: Int = 0) -> OfficeAvatarPreset {
+        let lower = "\(name) \(title)".lowercased()
+        let assetName: String?
+        if lower.contains("mimar") || lower.contains("architect") || lower.contains("atlas") {
+            assetName = "ai_architect_brain"
+        } else if lower.contains("araştır") || lower.contains("arastir") || lower.contains("research") || lower.contains("keşif") {
+            assetName = "ai_researcher_lens"
+        } else if lower.contains("kod") || lower.contains("developer") || lower.contains("mühendis") || lower.contains("engineer") || lower.contains("swift") {
+            assetName = "ai_coder_kernel"
+        } else if lower.contains("denet") || lower.contains("güvenlik") || lower.contains("guvenlik") || lower.contains("audit") || lower.contains("qa") || lower.contains("test") {
+            assetName = "ai_auditor_shield"
+        } else if lower.contains("tasar") || lower.contains("ui/ux") || lower.contains("design") || lower.contains("artifact") {
+            assetName = "ai_designer_prism"
+        } else if lower.contains("devops") || lower.contains("sistem") || lower.contains("deploy") || lower.contains("ci/cd") || lower.contains("cloud") {
+            assetName = "ai_devops_cluster"
+        } else if lower.contains("analist") || lower.contains("analyst") || lower.contains("veri") || lower.contains("hata") || lower.contains("debug") || lower.contains("bellek") {
+            assetName = "ai_analyst_graph"
+        } else if lower.contains("web") || lower.contains("browser") || lower.contains("tarayıcı") || lower.contains("crawl") {
+            assetName = "ai_browser_orbital"
+        } else if lower.contains("orkestra") || lower.contains("lead") || lower.contains("lider") || lower.contains("swarm") || lower.contains("direktör") {
+            assetName = "ai_orchestrator_nexus"
+        } else if lower.contains("otoma") || lower.contains("sentetik") || lower.contains("cron") {
+            assetName = "ai_synth_resonator"
+        } else {
+            assetName = nil
+        }
+        if let assetName, let match = allPresets.first(where: { $0.assetName == assetName }) {
+            return match
+        }
+        return allPresets[abs(fallbackIndex) % allPresets.count]
+    }
+
+    static func recommendedAsset(forName name: String, title: String, fallbackIndex: Int = 0) -> String {
+        recommendedPreset(forName: name, title: title, fallbackIndex: fallbackIndex).assetName
     }
 
     static func resolvedAsset(for agent: OfficeAgent) -> String {
@@ -1614,9 +2175,8 @@ struct OfficeAvatarPreset: Identifiable, Hashable, Sendable {
         if !trimmed.isEmpty, allPresets.contains(where: { $0.assetName == trimmed }) {
             return trimmed
         }
-        // Deterministically map legacy/empty avatars to unique bikini workers by agent UUID hash
         let seed = agent.id.uuidString.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
-        return defaultAsset(forIndex: seed)
+        return recommendedAsset(forName: agent.name, title: agent.title, fallbackIndex: seed)
     }
 }
 
@@ -1804,7 +2364,8 @@ struct AgentCostTelemetry: Identifiable, Hashable, Sendable {
     var toolCallsExecuted: Int = 0
     var totalLatencyMs: Int = 0
 
-    var totalTokens: Int { inputTokens + outputTokens + cachedTokens + reasoningTokens }
+    // `outputTokens` (completion_tokens) and `inputTokens` already subsume reasoning/cached sub-counts in standard APIs.
+    var totalTokens: Int { inputTokens + max(outputTokens, reasoningTokens) }
     var avgLatencyMs: Int { tasksCompleted > 0 ? totalLatencyMs / tasksCompleted : 0 }
 }
 

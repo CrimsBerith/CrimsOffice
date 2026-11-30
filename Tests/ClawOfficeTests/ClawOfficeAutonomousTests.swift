@@ -1597,7 +1597,8 @@ final class ClawOfficeAutonomousTests: XCTestCase {
             modelId: "kilo-auto/free",
             systemPrompt: "Yardımcı ajan.",
             deskPosition: Point2D(x: 0.6, y: 0.6),
-            currentPosition: Point2D(x: 0.6, y: 0.6)
+            currentPosition: Point2D(x: 0.6, y: 0.6),
+            modelSelectionMode: .auto
         )
         engine.agents = [brokenAgent]
         _ = engine.rebalanceAgentsToHealthyProviders()
@@ -1639,9 +1640,8 @@ final class ClawOfficeAutonomousTests: XCTestCase {
 
     @MainActor
     func testCrimsOfficeBrandingBikiniAssetsAndKeychainMigration() throws {
-        // 1. Verify brand logo, studio floor, and all 10 bikini worker RGBA PNG sprites load via Bundle.module
+        // 1. Verify brand logo and all 10 role-based AI emblem RGBA PNGs load via Bundle.module
         XCTAssertNotNil(AvatarImageLoader.nsImage(named: "crims_logo"))
-        XCTAssertNotNil(AvatarImageLoader.nsImage(named: "office_studio_floor"))
         XCTAssertEqual(OfficeAvatarPreset.allPresets.count, 10)
 
         for preset in OfficeAvatarPreset.allPresets {
@@ -1654,18 +1654,25 @@ final class ClawOfficeAutonomousTests: XCTestCase {
             }
         }
 
-        // 2. Deterministic legacy -> bikini resolution
+        // 2. Deterministic legacy / role -> AI emblem resolution
         let legacyAgent = OfficeAgent(
-            name: "Atlas", title: "Mimar", emoji: "🧠", avatarAsset: "atlas",
-            symbolName: "cpu", accentHex: "#E11D48", providerId: UUID(), modelId: "auto",
+            name: "Atlas", title: "Mimar", emoji: "🧠", avatarAsset: "bikini_crimson",
+            symbolName: "cpu", accentHex: "#38BDF8", providerId: UUID(), modelId: "auto",
             systemPrompt: "Lead", deskPosition: Point2D(x: 0.5, y: 0.2), currentPosition: Point2D(x: 0.5, y: 0.2)
         )
         let resolvedLegacy = OfficeAvatarPreset.resolvedAsset(for: legacyAgent)
-        XCTAssertTrue(OfficeAvatarPreset.allPresets.contains(where: { $0.assetName == resolvedLegacy }))
+        XCTAssertEqual(resolvedLegacy, "ai_architect_brain")
+
+        let researcherAgent = OfficeAgent(
+            name: "Araştırmacı", title: "Derin Araştırma", emoji: "🔭", avatarAsset: "",
+            symbolName: "scope", accentHex: "#60A5FA", providerId: UUID(), modelId: "auto",
+            systemPrompt: "Research", deskPosition: Point2D(x: 0.2, y: 0.2), currentPosition: Point2D(x: 0.2, y: 0.2)
+        )
+        XCTAssertEqual(OfficeAvatarPreset.resolvedAsset(for: researcherAgent), "ai_researcher_lens")
 
         var explicitAgent = legacyAgent
-        explicitAgent.avatarAsset = "bikini_gold"
-        XCTAssertEqual(OfficeAvatarPreset.resolvedAsset(for: explicitAgent), "bikini_gold")
+        explicitAgent.avatarAsset = "ai_coder_kernel"
+        XCTAssertEqual(OfficeAvatarPreset.resolvedAsset(for: explicitAgent), "ai_coder_kernel")
 
         // 3. Keychain fallback migration read
         let legacySvc = "com.clawoffice.test.legacy.\(UUID().uuidString)"
@@ -1751,7 +1758,7 @@ final class ClawOfficeAutonomousTests: XCTestCase {
 
         let hireRes = engine.hireAgent(name: "Defne", title: "QA", emoji: "🛡️", modelId: "auto", systemPrompt: "QA")
         let defne = try XCTUnwrap(hireRes.agent)
-        XCTAssertTrue(defne.avatarAsset.hasPrefix("bikini_"))
+        XCTAssertEqual(defne.avatarAsset, "ai_auditor_shield")
         engine.emitFlyingPacket(from: lead.id, to: defne.id, label: "PR #1", accentHex: "#E11D48")
         XCTAssertEqual(engine.flyingPackets.count, 1)
 
@@ -2580,7 +2587,8 @@ final class ClawOfficeAutonomousTests: XCTestCase {
             clones.append(OfficeAgent(
                 name: "Clone\(idx)", title: "Developer", emoji: "🧱", avatarAsset: OfficeAvatarPreset.defaultAsset(forIndex: idx),
                 symbolName: "cpu", accentHex: "#E11D48", providerId: evren.id, modelId: "deepseek-v4.1-flash",
-                systemPrompt: "Develop Swift", deskPosition: Point2D(x: 0.2 * Double(idx), y: 0.4), currentPosition: Point2D(x: 0.2 * Double(idx), y: 0.4)
+                systemPrompt: "Develop Swift", deskPosition: Point2D(x: 0.2 * Double(idx), y: 0.4), currentPosition: Point2D(x: 0.2 * Double(idx), y: 0.4),
+                modelSelectionMode: .auto
             ))
         }
         engine.agents = clones
@@ -2816,5 +2824,210 @@ final class ClawOfficeAutonomousTests: XCTestCase {
         roEngine.tickDueCronJobs(now: Date())
         roEngine.cancelTask(for: roEngine.agents[0].id)
         XCTAssertEqual(roEngine.cronJobs.filter { $0.lastStatus.hasPrefix("Çalıştırıldı") }.count, 1)
+    }
+
+    func testSelfEvolutionPatchJSONBuildGateMemoryAndConnectionRecovery() async throws {
+        let ws = tmpWorkspace.path
+        let home = tmpOpenClaw.path
+
+        // 1. Delimiter-safe JSON write_file, patch_file, and multi_patch (preserving `|||`)
+        let writeTag = PowerShellTools.serializeToolTag(
+            name: "write_file",
+            argumentsDict: ["path": "Sources/Delim.swift", "content": "let sep = \"a|||b\"\nlet nextSep = \"c|||d\"\n"]
+        )
+        let writeCalls = PowerShellTools.extractToolCalls(from: writeTag)
+        XCTAssertEqual(writeCalls.count, 1)
+        let wRes = await PowerShellTools.executeAgentTool(
+            name: writeCalls[0].name, argument: writeCalls[0].argument,
+            agentName: "Atlas", workspacePath: ws, useRTK: false, allowWrites: true
+        )
+        XCTAssertTrue(wRes.succeeded, wRes.output)
+
+        let patchTag = PowerShellTools.serializeToolTag(
+            name: "replace_file_content",
+            argumentsDict: [
+                "TargetFile": "Sources/Delim.swift",
+                "TargetContent": "let sep = \"a|||b\"",
+                "ReplacementContent": "let sep = \"x|||y\""
+            ]
+        )
+        let patchCalls = PowerShellTools.extractToolCalls(from: patchTag)
+        XCTAssertEqual(patchCalls.count, 1)
+        let pRes = await PowerShellTools.executeAgentTool(
+            name: patchCalls[0].name, argument: patchCalls[0].argument,
+            agentName: "Atlas", workspacePath: ws, useRTK: false, allowWrites: true
+        )
+        XCTAssertTrue(pRes.succeeded, pRes.output)
+        let afterPatch = try String(contentsOf: tmpWorkspace.appendingPathComponent("Sources/Delim.swift"), encoding: .utf8)
+        XCTAssertTrue(afterPatch.contains("let sep = \"x|||y\""))
+
+        let multiJSON = #"{"path":"Sources/Delim.swift","edits":[{"old":"let sep = \"x|||y\"","new":"let sep = \"m|||n\""},{"old":"let nextSep = \"c|||d\"","new":"let nextSep = \"p|||q\""}]}"#
+        let mRes = await PowerShellTools.executeAgentTool(
+            name: "multi_patch", argument: multiJSON,
+            agentName: "Atlas", workspacePath: ws, useRTK: false, allowWrites: true
+        )
+        XCTAssertTrue(mRes.succeeded, mRes.output)
+        let afterMulti = try String(contentsOf: tmpWorkspace.appendingPathComponent("Sources/Delim.swift"), encoding: .utf8)
+        XCTAssertTrue(afterMulti.contains("let sep = \"m|||n\"") && afterMulti.contains("let nextSep = \"p|||q\""))
+
+        // 2. Clipped read_file line range emits exact continuation line hint
+        let paddedLines = (1...220).map { "let line\($0) = \"" + String(repeating: "x", count: 90) + "\"" }.joined(separator: "\n")
+        try paddedLines.write(to: tmpWorkspace.appendingPathComponent("Sources/Huge.swift"), atomically: true, encoding: .utf8)
+        let sliced = await PowerShellTools.executeAgentTool(
+            name: "read_file", argument: "Sources/Huge.swift|||1|||220",
+            agentName: "Atlas", workspacePath: ws, useRTK: false, allowWrites: false
+        )
+        XCTAssertTrue(sliced.succeeded)
+        XCTAssertTrue(sliced.output.contains("devamı: <tool name=\"read_file\">Sources/Huge.swift|||"), sliced.output)
+        XCTAssertFalse(sliced.output.contains("Satır 1-220 / 220"), "Truncated slice header should report actual last shown line")
+
+        // 3. Python verification attached to Build Gate only when `.py` files were edited
+        try "// swift-tools-version: 5.9\n".write(to: tmpWorkspace.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        let pyDir = tmpWorkspace.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: pyDir, withIntermediateDirectories: true)
+        try "print('ok')\n".write(to: pyDir.appendingPathComponent("helper.py"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(
+            PowerShellTools.combinedVerifyCommand(baseCommand: "swift build", editedPaths: ["Sources/Delim.swift"], workspacePath: ws),
+            "swift build"
+        )
+        let combinedPy = PowerShellTools.combinedVerifyCommand(baseCommand: "swift build", editedPaths: ["scripts/helper.py"], workspacePath: ws) ?? ""
+        XCTAssertTrue(combinedPy.contains("swift build &&") && combinedPy.contains("py_compile"), combinedPy)
+
+        // 4. Native Antigravity addendum advertises self-evolution tools & JSON fallback
+        let nativeAddendum = PowerShellTools.buildToolPromptAddendum(
+            allowWrites: true, agentNames: ["Kodcu"], usesNativeAntigravityTools: true, connectorSummary: ""
+        )
+        XCTAssertTrue(nativeAddendum.contains("rebuild_and_restart"))
+        XCTAssertTrue(nativeAddendum.contains("graphify_update"))
+        XCTAssertTrue(nativeAddendum.contains("add_template"))
+
+        // 5. MEMORY.md formatting, sentence clipping, line-safe budget, and trigger derivation
+        OpenClawWorkspaceService.ensureOpenClawWorkspaceExists(at: home)
+        let longMarkdownLesson = "## Önemli Başlık\nİlk somut kural doğrulandı.\n" + String(repeating: "Bu cümle gereksiz uzatma içerir ", count: 14) + "sonkelime"
+        OpenClawWorkspaceService.appendLearnedLesson(longMarkdownLesson, source: "Retro", openClawHome: home)
+        let memText = OpenClawWorkspaceService.readFile(named: "MEMORY.md", in: home)
+        XCTAssertFalse(memText.contains("## Önemli Başlık"))
+        XCTAssertFalse(memText.contains("sonkelime"))
+
+        for idx in 1...15 {
+            OpenClawWorkspaceService.appendLearnedLesson("ARCHIVE_ENTRY_\(idx) " + String(repeating: "z", count: 140), source: "XCTest", openClawHome: home)
+        }
+        let budget = OpenClawWorkspaceService.assembleMemoryContext(openClawHome: home)
+        XCTAssertTrue(budget.contains("ARCHIVE_ENTRY_15"))
+        if let marker = budget.range(of: "# MEMORY.md (En Güncel Dersler)\n...\n") {
+            let tail = String(budget[marker.upperBound...])
+            XCTAssertTrue(tail.hasPrefix("- ["), "Line-safe truncation should start cleanly at markdown bullet: \(tail.prefix(40))")
+        }
+
+        let autoTriggers = OfficeEngine.resolveSkillTriggers(rawAttr: nil, slug: "swift-audit", name: "Swift Denetim", description: "Derleme ve test kontrolü")
+        XCTAssertFalse(autoTriggers.isEmpty)
+        XCTAssertTrue(autoTriggers.contains("swift"))
+
+        // 6. performSelfRebuild cleanly fails without NSApp crash when project markers missing
+        let missingBuild = await PowerShellTools.performSelfRebuild(workspacePath: home, timeoutSeconds: 5, allowTerminateAndRelaunch: false)
+        XCTAssertFalse(missingBuild.0)
+
+        // 7. testConnection updates providerStatuses & clears cooldowns on failure/success
+        let unreachableProv = APIProviderConfig(
+            name: "DeadLocal", kind: .custom, baseURL: "http://127.0.0.1:9/v1",
+            apiKey: "test-key", models: ["m1"], defaultModel: "m1"
+        )
+        let atlas = OfficeAgent(
+            name: "Atlas", title: "Mimar", emoji: "🧠", avatarAsset: "bikini_crimson",
+            symbolName: "cpu", accentHex: "#E11D48", providerId: unreachableProv.id, modelId: "m1",
+            systemPrompt: "Lead", deskPosition: Point2D(x: 0.5, y: 0.2), currentPosition: Point2D(x: 0.5, y: 0.2)
+        )
+        let engine = OfficeEngine(
+            persistConfig: false, customWorkspacePath: ws, customOpenClawHome: home,
+            customProviders: [unreachableProv], customAgents: [atlas]
+        )
+        let failTest = await engine.testConnection(for: unreachableProv.id)
+        XCTAssertFalse(failTest.0)
+        XCTAssertEqual(engine.providerStatuses[unreachableProv.id]?.isOnline, false)
+
+        // Run a tiny one-shot Python HTTP mock server on an ephemeral port to verify recovery clears cooldown & offline status
+        let pyServer = Process()
+        pyServer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        let portFile = tmpRoot.appendingPathComponent("mock_port.txt")
+        let pyCode = """
+        import http.server, json, sys
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get('Content-Length', 0) or 0))
+                body = json.dumps({"id":"1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"Aktif"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *a): pass
+        srv = http.server.HTTPServer(('127.0.0.1', 0), H)
+        open(sys.argv[1], 'w').write(str(srv.server_port))
+        srv.handle_request()
+        """
+        pyServer.arguments = ["-c", pyCode, portFile.path]
+        pyServer.standardOutput = FileHandle.nullDevice
+        pyServer.standardError = FileHandle.nullDevice
+        try pyServer.run()
+        defer { if pyServer.isRunning { pyServer.terminate() } }
+
+        for _ in 0..<25 {
+            if (try? String(contentsOf: portFile, encoding: .utf8))?.isEmpty == false { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let portStr = try String(contentsOf: portFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        engine.providers[0].baseURL = "http://127.0.0.1:\(portStr)/v1"
+        engine.markProviderCooldown(unreachableProv.id, seconds: 120)
+        let okTest = await engine.testConnection(for: unreachableProv.id)
+        XCTAssertTrue(okTest.0, okTest.1)
+        XCTAssertEqual(engine.providerStatuses[unreachableProv.id]?.isOnline, true)
+        XCTAssertFalse(engine.isProviderInCooldown(unreachableProv.id))
+
+        // 8. Inline backtick appearing BEFORE fenced code block must not crash stripToolTags / extractToolCalls
+        let inlineBeforeFence = """
+        `calc.py` ve `test_calc.py` dosyaları oluşturuldu.
+        <tool name="shell">python3 -m unittest</tool>
+        ```python
+        print("`inline inside fence` <tool name="write_file">ignored</tool>")
+        ```
+        """
+        let strippedMixed = PowerShellTools.stripToolTags(from: inlineBeforeFence, stripTrailingIncomplete: true)
+        XCTAssertTrue(strippedMixed.contains("`calc.py`"))
+        XCTAssertTrue(strippedMixed.contains("```python"))
+        XCTAssertFalse(PowerShellTools.hasMalformedOrIncompleteToolTag(in: strippedMixed))
+        let parsedMixed = PowerShellTools.extractToolCalls(from: inlineBeforeFence)
+        XCTAssertEqual(parsedMixed.map(\.name), ["shell"])
+
+        // 9. Prompt-free AES-GCM KeychainStore vault (0600, no plaintext, no macOS password prompt) & privilege shell blocks
+        let vaultDir = tmpRoot.appendingPathComponent("VaultTest", isDirectory: true)
+        let vaultStore = KeychainStore(
+            service: "com.clawoffice.tests.unused.\(UUID().uuidString)",
+            fallbackServices: ["com.clawoffice.tests.legacy.unused.\(UUID().uuidString)"],
+            disableInteraction: true,
+            vaultDirectory: vaultDir
+        )
+        XCTAssertTrue(vaultStore.setSecret("evren-secret-token-777", forAccount: "acc-1"))
+        XCTAssertEqual(vaultStore.secret(forAccount: "acc-1"), "evren-secret-token-777")
+        let vaultFile = vaultDir.appendingPathComponent(".secrets.vault")
+        let keyFile = vaultDir.appendingPathComponent(".secrets.key")
+        let vaultData = try Data(contentsOf: vaultFile)
+        XCTAssertNil(String(data: vaultData, encoding: .utf8)?.range(of: "evren-secret-token-777"), "Vault must not store plaintext secrets")
+        let vPerms = (try FileManager.default.attributesOfItem(atPath: vaultFile.path)[.posixPermissions] as? NSNumber)?.intValue
+        let kPerms = (try FileManager.default.attributesOfItem(atPath: keyFile.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(vPerms, 0o600)
+        XCTAssertEqual(kPerms, 0o600)
+
+        let vaultReloaded = KeychainStore(
+            service: "com.clawoffice.tests.unused.\(UUID().uuidString)",
+            disableInteraction: true,
+            vaultDirectory: vaultDir
+        )
+        XCTAssertEqual(vaultReloaded.secret(forAccount: "acc-1"), "evren-secret-token-777")
+        vaultReloaded.deleteSecret(forAccount: "acc-1")
+        XCTAssertNil(vaultReloaded.secret(forAccount: "acc-1"))
+
+        XCTAssertTrue(PowerShellTools.isBlockedShellCommand("osascript -e 'do shell script \"id\" with administrator privileges'"))
+        XCTAssertTrue(PowerShellTools.isBlockedShellCommand("security dump-keychain -d login.keychain"))
+        XCTAssertTrue(PowerShellTools.isBlockedShellCommand("security find-generic-password -w"))
     }
 }

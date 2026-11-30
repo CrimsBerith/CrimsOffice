@@ -96,8 +96,12 @@ enum OpenClawWorkspaceService {
 
     /// Appends a distilled self-improvement lesson to both MEMORY.md and daily memory/YYYY-MM-DD.md
     static func appendLearnedLesson(_ lesson: String, source: String, openClawHome: String) {
-        let clean = lesson.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
+        let stripped = lesson
+            .replacingOccurrences(of: #"(?m)^#{1,6}\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stripped.isEmpty else { return }
+        let clean = clipAtSentenceOrWordBoundary(stripped, maxLength: 360)
 
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd"
@@ -109,17 +113,19 @@ enum OpenClawWorkspaceService {
 
         let entry = "\n- [\(day) \(clock) · \(source)] \(clean)"
 
-        // 1. Append to MEMORY.md (trim whole leading lines so markdown entries stay intact)
+        // 1. Append to MEMORY.md while preserving header/pinned preamble above log entries
         var mem = readFile(named: "MEMORY.md", in: openClawHome)
         if mem.isEmpty { mem = "# MEMORY.md — Kalıcı Hafıza\n" }
         mem += entry + "\n"
         if mem.count > 18000 {
-            let header = "# MEMORY.md — Kalıcı Hafıza\n"
-            var lines = mem.components(separatedBy: "\n").drop(while: { $0.hasPrefix("# MEMORY.md") || $0.isEmpty })
-            while lines.joined(separator: "\n").count > 15500 && lines.count > 1 {
-                lines.removeFirst()
+            let allLines = mem.components(separatedBy: "\n")
+            let firstLogIdx = allLines.firstIndex(where: { $0.hasPrefix("- [") }) ?? 1
+            let pinnedPrefix = allLines.prefix(max(1, firstLogIdx)).joined(separator: "\n") + "\n"
+            var logLines = Array(allLines.dropFirst(max(1, firstLogIdx)))
+            while (pinnedPrefix.count + logLines.joined(separator: "\n").count) > 15500 && logLines.count > 1 {
+                logLines.removeFirst()
             }
-            mem = header + lines.joined(separator: "\n")
+            mem = pinnedPrefix + logLines.joined(separator: "\n")
         }
         try? writeFile(named: "MEMORY.md", content: mem, in: openClawHome)
 
@@ -130,6 +136,21 @@ enum OpenClawWorkspaceService {
         var daily = (try? String(contentsOf: dailyURL, encoding: .utf8)) ?? "# Günlük Ekip Hafızası — \(day)\n"
         daily += entry + "\n"
         try? daily.write(to: dailyURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Trims text on a sentence or word boundary instead of cutting mid-word.
+    static func clipAtSentenceOrWordBoundary(_ text: String, maxLength: Int) -> String {
+        guard text.count > maxLength, maxLength > 20 else { return text }
+        let prefixStr = String(text.prefix(maxLength))
+        if let punctRange = prefixStr.range(of: #"[.!?](?:\s|$)"#, options: [.regularExpression, .backwards]),
+           text.distance(from: prefixStr.startIndex, to: punctRange.upperBound) >= maxLength / 2 {
+            return String(prefixStr[..<punctRange.upperBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let lastSpace = prefixStr.lastIndex(of: " "),
+           prefixStr.distance(from: prefixStr.startIndex, to: lastSpace) >= maxLength / 2 {
+            return String(prefixStr[..<lastSpace]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return prefixStr.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
     /// Assembles SOUL, USER, and the newest MEMORY lessons within a balanced character budget so recent lessons are never truncated.
@@ -147,7 +168,20 @@ enum OpenClawWorkspaceService {
         }
         if !mem.isEmpty {
             if mem.count > 1600 {
-                parts.append("# MEMORY.md (En Güncel Dersler)\n...\n" + String(mem.suffix(1500)))
+                let memLines = mem.components(separatedBy: "\n")
+                var kept: [String] = []
+                var charCount = 0
+                for line in memLines.reversed() {
+                    if kept.isEmpty && line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+                    let add = line.count + (kept.isEmpty ? 0 : 1)
+                    if !kept.isEmpty && charCount + add > 1500 { break }
+                    kept.append(line)
+                    charCount += add
+                    if charCount >= 1500 { break }
+                }
+                let tailBlock = kept.reversed().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                let safeTail = tailBlock.count > 1500 ? String(tailBlock.suffix(1500)) : tailBlock
+                parts.append("# MEMORY.md (En Güncel Dersler)\n...\n" + safeTail)
             } else {
                 parts.append(mem)
             }
@@ -219,19 +253,29 @@ enum OpenClawWorkspaceService {
     }
 
     static func discoverProjectAgentsMD(workspacePath: String) -> [(relativePath: String, content: String)] {
-        let root = URL(fileURLWithPath: workspacePath).standardizedFileURL
+        let fm = FileManager.default
+        let home = URL(fileURLWithPath: fm.homeDirectoryForCurrentUser.path).resolvingSymlinksInPath().standardizedFileURL.path
+        let root = URL(fileURLWithPath: workspacePath).resolvingSymlinksInPath().standardizedFileURL
         var results: [(String, String)] = []
         for t in ["AGENTS.md", "CLAUDE.md"] {
             let url = root.appendingPathComponent(t)
+            let isSym = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+            guard !isSym else { continue }
             if let text = try? String(contentsOf: url, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 results.append((t, text))
             }
         }
-        if let subdirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+        // Privacy boundary: when workspace is $HOME itself, never crawl arbitrary sibling subdirectories.
+        guard root.path.lowercased() != home.lowercased() else {
+            return results
+        }
+        if let subdirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]) {
             for sub in subdirs.prefix(25) {
-                let isDir = (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if !isDir { continue }
+                let vals = try? sub.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if (vals?.isDirectory ?? false) == false || (vals?.isSymbolicLink ?? false) == true { continue }
                 let nested = sub.appendingPathComponent("AGENTS.md")
+                let nestedSym = (try? nested.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+                guard !nestedSym else { continue }
                 if let text = try? String(contentsOf: nested, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     results.append(("\(sub.lastPathComponent)/AGENTS.md", text))
                 }
@@ -291,40 +335,69 @@ enum OpenClawWorkspaceService {
         var desc = "OpenClaw SKILL.md yeteneği"
         var body = raw
         var triggers: [String] = [slug, "/\(slug)"]
+        var license: String? = nil
+        var compatibility: String? = nil
+        var allowedTools: [String] = []
         var inTriggersBlock = false
 
         if let parsed = splitYAMLFrontmatter(raw) {
             body = parsed.body
             for line in parsed.frontmatter.components(separatedBy: .newlines) {
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.hasPrefix("name:") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("name:") {
+                    inTriggersBlock = false
+                    name = trimmed.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                } else if trimmed.hasPrefix("description:") {
+                    inTriggersBlock = false
+                    desc = trimmed.dropFirst(12).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                } else if trimmed.hasPrefix("license:") {
+                    inTriggersBlock = false
+                    let v = trimmed.dropFirst(8).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    if !v.isEmpty { license = v }
+                } else if trimmed.hasPrefix("compatibility:") {
+                    inTriggersBlock = false
+                    let v = trimmed.dropFirst(14).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    if !v.isEmpty { compatibility = v }
+                } else if trimmed.hasPrefix("allowed-tools:") || trimmed.hasPrefix("allowed_tools:") {
+                    inTriggersBlock = false
+                    let rawList = trimmed.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+                    let cleanList = rawList.trimmingCharacters(in: CharacterSet(charactersIn: " []\"'"))
+                    allowedTools = cleanList.components(separatedBy: CharacterSet(charactersIn: ", "))
+                        .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
+                        .filter { !$0.isEmpty }
+                } else if trimmed.hasPrefix("triggers:") {
+                    let inline = trimmed.dropFirst(9).trimmingCharacters(in: CharacterSet(charactersIn: " []\"'"))
+                    if inline.isEmpty {
+                        inTriggersBlock = true
+                    } else {
                         inTriggersBlock = false
-                        name = trimmed.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-                    } else if trimmed.hasPrefix("description:") {
-                        inTriggersBlock = false
-                        desc = trimmed.dropFirst(12).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-                    } else if trimmed.hasPrefix("triggers:") {
-                        let inline = trimmed.dropFirst(9).trimmingCharacters(in: CharacterSet(charactersIn: " []\"'"))
-                        if inline.isEmpty {
-                            inTriggersBlock = true
-                        } else {
-                            inTriggersBlock = false
-                            let extras = inline
-                                .split(separator: ",")
-                                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
-                                .filter { !$0.isEmpty }
-                            triggers.append(contentsOf: extras)
-                        }
-                    } else if inTriggersBlock && trimmed.hasPrefix("-") {
-                        let val = trimmed.dropFirst().trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-                        if !val.isEmpty { triggers.append(val) }
+                        let extras = inline
+                            .split(separator: ",")
+                            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) }
+                            .filter { !$0.isEmpty }
+                        triggers.append(contentsOf: extras)
+                    }
+                } else if inTriggersBlock && trimmed.hasPrefix("-") {
+                    let val = trimmed.dropFirst().trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                    if !val.isEmpty { triggers.append(val) }
                 } else if !trimmed.isEmpty && trimmed.contains(":") {
                     inTriggersBlock = false
                 }
             }
         }
         let uniqueTriggers = Array(Set(triggers)).sorted()
-        return AgentSkill(id: slug, name: name, description: desc, body: body, sourcePath: path, isEnabled: false, triggers: uniqueTriggers)
+        return AgentSkill(
+            id: slug,
+            name: name,
+            description: desc,
+            body: body,
+            sourcePath: path,
+            isEnabled: false,
+            triggers: uniqueTriggers,
+            license: license,
+            compatibility: compatibility,
+            allowedTools: allowedTools
+        )
     }
 
     static func builtInSkills() -> [AgentSkill] {
@@ -453,9 +526,17 @@ enum PowerShellTools {
         allowWrites: Bool,
         agentNames: [String],
         usesNativeAntigravityTools: Bool = false,
-        connectorSummary: String = ""
+        connectorSummary: String = "",
+        usesNativeJSONTools: Bool = false
     ) -> String {
         let peers = agentNames.joined(separator: ", ")
+        if usesNativeJSONTools && !usesNativeAntigravityTools {
+            let connNote = connectorSummary.isEmpty ? "" : " Kayıtlı Connectorlar: \(connectorSummary)."
+            return """
+            [YEREL ARAÇLAR (NATIVE JSON SCHEMA AKTİF)]
+            Gerektiğinde tanımlı 13 JSON aracını doğrudan paralel çağır (`read_file`, `search_code`, `list_dir`, `find_files`, `git_status`, `delegate` [\(peers)], `memory_fetch`, `invoke_deferred_tool` [swarms/artifact/connector/plan/github/browser]).\(allowWrites ? " Dosya yazma AÇIK (`patch_file`/`multi_patch`/`write_file` otomatik `.clawoffice-backups/` yedeği alır, `swiftc -parse`/`py_compile` doğrular)." : " Dosya yazma salt-okunur.")\(connNote) Basit sohbet sorularında gereksiz araç çağırmadan doğrudan net yanıt ver.
+            """
+        }
         let webConnectorAndGitHubSection = """
 
         [CONNECTOR/MCP, SWARMS & GİTHUB SKİLL FABRİKASI]
@@ -474,6 +555,14 @@ enum PowerShellTools {
         """
         let activeConnectorsBlock = connectorSummary.isEmpty ? "" : "\n[KAYITLI CONNECTORLAR]: \(connectorSummary)\n"
         if usesNativeAntigravityTools {
+            let selfEvoTools = allowWrites
+                ? """
+                  * Rol Şablonu Kaydet: <tool name="add_template">ŞablonAdı|||Ünvan|||SistemPromptu[|||Emoji]</tool>
+                  * Kendini Derle ve Yeniden Başlat (Öz-Gelişim): <tool name="rebuild_and_restart">güncelleme_özeti</tool>
+                  * Uygulamayı Kapat-Aç: <tool name="restart_app">sebep</tool>
+                  * Graphify Güncelle: <tool name="graphify_update">.</tool>
+                """
+                : ""
             return """
             [ANTIGRAVITY IDE / GEMINI 4 HYDROGEN YEREL YETENEKLERİ + OTONOM EKİP PLANLAMA]
             Doğrudan Antigravity IDE çalışma motoru üzerinden tam dosya ve terminal erişimine sahipsin:
@@ -486,8 +575,10 @@ enum PowerShellTools {
               * Ajanı Görevlendir (Task Ver): <tool name="assign_task">AjanAdı|||GörevBaşlığı_veya_No|||detaylı_görev</tool>
               * Ekip Arkadaşına Devret: <tool name="delegate">AjanAdı|||detaylı_görev_metni</tool>
               * Mac Terminal (RTK): <tool name="shell">zsh_komutu</tool>
+              * Graphify Sorgu & Yol: <tool name="graphify_query">soru</tool> · <tool name="graphify_path">A|||B</tool>
+              * Artifact Oluştur / Güncelle (Diyagram, HTML, SVG, Chart, Rapor): <tool name="create_artifact">Başlık|||mermaid|html|svg|chart|markdown|||içerik</tool> · <tool name="update_artifact">Başlık|||mermaid|html|svg|chart|markdown|||yeni_içerik</tool> (veya doğrudan `<artifact title="..." kind="...">...</artifact>` bloğu)
               * Ajanı Arşivle: <tool name="dismiss_agent">AjanAdı|||sebep</tool>
-            \(webConnectorAndGitHubSection)\(activeConnectorsBlock)
+            \(selfEvoTools)\(webConnectorAndGitHubSection)\(activeConnectorsBlock)
 
             [DİSİPLİNLİ MÜHENDİSLİK RAPORU FORMATI]
             Tüm adımlar doğrulanıp tamamlandığında nihai cevabını şu 4 aşamalı profesyonel başlıklarla sun:
@@ -522,6 +613,7 @@ enum PowerShellTools {
         - Mevcut Ekibi Listele: <tool name="list_agents">.</tool>
         - Rol Şablonu Kaydet: <tool name="add_template">ŞablonAdı|||Ünvan|||SistemPromptu[|||Emoji]</tool>
         - Ekip Arkadaşına Görev Devret (\(peers)): <tool name="delegate">AjanAdı|||detaylı_görev_metni</tool>
+        - Artifact Oluştur / Güncelle (Diyagram, HTML, SVG, Chart, Rapor): <tool name="create_artifact">Başlık|||mermaid|html|svg|chart|markdown|||içerik</tool> · <tool name="update_artifact">Başlık|||mermaid|html|svg|chart|markdown|||yeni_içerik</tool> (veya `<artifact title="..." kind="...">...</artifact>`)
         - Ajanı Ekipten Çıkar / Arşivle: <tool name="dismiss_agent">AjanAdı|||sebep</tool>
         \(webConnectorAndGitHubSection)\(activeConnectorsBlock)
         """
@@ -619,7 +711,20 @@ enum PowerShellTools {
             }
             scan = text.index(after: scan)
         }
-        return ranges
+        guard !ranges.isEmpty else { return [] }
+        ranges.sort {
+            if $0.lowerBound != $1.lowerBound { return $0.lowerBound < $1.lowerBound }
+            return $0.upperBound < $1.upperBound
+        }
+        var merged: [Range<String.Index>] = []
+        for r in ranges {
+            if let last = merged.last, r.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
     }
 
     static func canonicalToolName(_ raw: String) -> String {
@@ -639,11 +744,61 @@ enum PowerShellTools {
     static func isReadOnlyToolName(_ name: String) -> Bool {
         switch canonicalToolName(name).lowercased() {
         case "list_dir", "find_files", "read_file", "search_code", "git_status", "git_diff",
-             "system_info", "list_agents", "list_connectors", "swarm_status", "graphify_query", "graphify_path":
+             "memory_fetch", "system_info", "list_agents", "list_connectors", "swarm_status", "graphify_query", "graphify_path":
             return true
         default:
             return false
         }
+    }
+
+    /// Constant 13-tool JSON schema sent on every request so prefix cache is never invalidated mid-session:
+    /// 12 core tools + `invoke_deferred_tool` lazy gateway.
+    static let coreToolDefinitions: [[String: Any]] = {
+        func fn(_ name: String, _ desc: String, _ props: [String: [String: Any]], _ required: [String] = []) -> [String: Any] {
+            var schema: [String: Any] = ["type": "object", "properties": props]
+            if !required.isEmpty { schema["required"] = required }
+            return ["type": "function", "function": ["name": name, "description": desc, "parameters": schema]]
+        }
+        return [
+            fn("read_file", "Dosya veya satır aralığını oku.", ["path": ["type": "string"], "start_line": ["type": "integer"], "end_line": ["type": "integer"]], ["path"]),
+            fn("patch_file", "Tek blok nokta atışı yama uygula.", ["path": ["type": "string"], "old": ["type": "string"], "new": ["type": "string"]], ["path", "old", "new"]),
+            fn("write_file", "Dosya oluştur veya güncelle (otomatik yedekli).", ["path": ["type": "string"], "content": ["type": "string"]], ["path", "content"]),
+            fn("multi_patch", "Tek dosyada çoklu blok yaması uygula.", ["path": ["type": "string"], "edits": ["type": "array"]], ["path", "edits"]),
+            fn("list_dir", "Klasör içeriğini listele.", ["path": ["type": "string"]], ["path"]),
+            fn("find_files", "Glob deseniyle dosya bul.", ["pattern": ["type": "string"], "subpath": ["type": "string"]], ["pattern"]),
+            fn("search_code", "Kaynak kodda regex/metin ara.", ["query": ["type": "string"], "subpath": ["type": "string"]], ["query"]),
+            fn("shell", "RTK sarmalı terminal komutu çalıştır.", ["command": ["type": "string"]], ["command"]),
+            fn("git_status", "Git çalışma alanı durumunu göster.", ["path": ["type": "string"]]),
+            fn("git_diff", "Git diff çıktısını incele.", ["path": ["type": "string"]]),
+            fn("delegate", "Ekip arkadaşını alt görevle çalıştır.", ["agent": ["type": "string"], "task": ["type": "string"]], ["agent", "task"]),
+            fn("memory_fetch", "Maskelenmiş eski araç çıktısının tam ham halini SQLite arşivinden geri yükle.", ["id": ["type": "string"]], ["id"]),
+            fn("invoke_deferred_tool", "Ekip/Plan/Artifact/Swarms/Connector/GitHub/Graphify/CapabilityBridge ertelenmiş araçlarını çalıştır.", ["tool_name": ["type": "string"], "arguments_json": ["type": "string"]], ["tool_name"])
+        ]
+    }()
+
+    /// Unwraps `<tool name="invoke_deferred_tool">` calls into their canonical underlying `ParsedToolCall`.
+    static func unwrapDeferredToolCall(_ call: ParsedToolCall) -> ParsedToolCall {
+        guard canonicalToolName(call.name).lowercased() == "invoke_deferred_tool" else {
+            return call
+        }
+        let trimmed = call.argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{"), let obj = parseJSONObjectArg(trimmed) {
+            let innerName = (obj["tool_name"] as? String) ?? (obj["name"] as? String) ?? (obj["tool"] as? String) ?? ""
+            guard !innerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return call }
+            var serializedArg = (obj["arguments_json"] as? String) ?? ""
+            if serializedArg.isEmpty, let dictArg = obj["arguments"] as? [String: Any] {
+                serializedArg = serializeToolCallArguments(toolName: innerName, params: dictArg)
+            } else if serializedArg.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"),
+                      let nested = parseJSONObjectArg(serializedArg) {
+                serializedArg = serializeToolCallArguments(toolName: innerName, params: nested)
+            }
+            return ParsedToolCall(name: canonicalToolName(innerName), argument: serializedArg)
+        }
+        let parts = trimmed.components(separatedBy: "|||")
+        let innerName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !innerName.isEmpty else { return call }
+        let rest = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : ""
+        return ParsedToolCall(name: canonicalToolName(innerName), argument: rest)
     }
 
     static func serializeToolCallArguments(toolName: String, params: [String: Any]) -> String {
@@ -670,21 +825,37 @@ enum PowerShellTools {
         case "write_file":
             let path = firstStr(["path", "Path", "TargetFile", "target_file", "file_path", "file"]) ?? ""
             let content = firstStr(["content", "Content", "CodeContent", "text", "body"]) ?? ""
+            if !path.isEmpty, (path.contains("|||") || content.contains("|||")),
+               let json = encodeJSONToolArgs(["path": path, "content": content]) {
+                return json
+            }
             return path.isEmpty ? (firstStr(["argument", "arg"]) ?? content) : "\(path)|||\(content)"
         case "patch_file":
             let path = firstStr(["path", "Path", "TargetFile", "target_file", "file_path", "file"]) ?? ""
             let oldStr = firstStr(["old", "old_string", "old_text", "TargetContent", "target_content", "search"]) ?? ""
             let newStr = firstStr(["new", "new_string", "new_text", "ReplacementContent", "replacement_content", "replace"]) ?? ""
+            if !path.isEmpty, (path.contains("|||") || oldStr.contains("|||") || newStr.contains("|||")),
+               let json = encodeJSONToolArgs(["path": path, "old": oldStr, "new": newStr]) {
+                return json
+            }
             return path.isEmpty ? (firstStr(["argument", "arg"]) ?? "") : "\(path)|||\(oldStr)|||\(newStr)"
         case "multi_patch":
             let path = firstStr(["path", "Path", "TargetFile", "target_file", "file_path"]) ?? ""
             if let chunks = (params["ReplacementChunks"] as? [[String: Any]]) ?? (params["edits"] as? [[String: Any]]) ?? (params["patches"] as? [[String: Any]]) {
+                var needsJSON = path.contains("|||")
                 var parts = [path]
+                var cleanEdits: [[String: String]] = []
                 for c in chunks {
                     let o = (c["TargetContent"] as? String) ?? (c["old_string"] as? String) ?? (c["old"] as? String) ?? ""
                     let n = (c["ReplacementContent"] as? String) ?? (c["new_string"] as? String) ?? (c["new"] as? String) ?? ""
+                    if o.contains("|||") || n.contains("|||") { needsJSON = true }
+                    cleanEdits.append(["old": o, "new": n])
                     parts.append(o)
                     parts.append(n)
+                }
+                if needsJSON, !path.isEmpty,
+                   let json = encodeJSONToolArgs(["path": path, "edits": cleanEdits]) {
+                    return json
                 }
                 return parts.joined(separator: "|||")
             }
@@ -759,10 +930,36 @@ enum PowerShellTools {
             let desc = firstStr(["description", "desc"]) ?? "Özel skill"
             let body = firstStr(["body", "content", "instructions"]) ?? ""
             return "\(slug)|||\(name)|||\(desc)|||\(body)"
+        case "create_artifact", "update_artifact":
+            let title = firstStr(["title", "name", "id"]) ?? "Artifact"
+            let kind = firstStr(["kind", "type", "format"]) ?? "markdown"
+            let body = firstStr(["content", "source", "sourceCode", "body", "code"]) ?? ""
+            return "\(title)|||\(kind)|||\(body)"
         case "search_github":
             let q = firstStr(["query", "q"]) ?? ""
             if let k = firstStr(["kind", "type"]) { return "\(q)|||\(k)" }
             return q
+        case "memory_fetch":
+            return firstStr(["id", "archive_id", "observation_id", "arg", "argument"]) ?? ""
+        case "invoke_deferred_tool":
+            if let encoded = encodeJSONToolArgs(params) { return encoded }
+            return firstStr(["argument", "arg"]) ?? ""
+        case "grounded_web_search", "discover_capabilities", "activate_skill":
+            return firstStr(["query", "slug", "skill", "q", "arg", "argument"]) ?? ""
+        case "fetch_url_context":
+            return firstStr(["url", "uri", "arg", "argument"]) ?? ""
+        case "analyze_media":
+            let path = firstStr(["path", "attachmentPath", "file", "arg"]) ?? ""
+            let q = firstStr(["question", "prompt", "query"]) ?? "Bu görseli analiz et."
+            return path.isEmpty ? "" : "\(path)|||\(q)"
+        case "escalate_to_architect":
+            let q = firstStr(["question", "query", "prompt"]) ?? ""
+            let ctx = firstStr(["contextSummary", "context", "summary"]) ?? ""
+            return ctx.isEmpty ? q : "\(q)|||\(ctx)"
+        case "run_sandbox_code":
+            let lang = firstStr(["language", "lang"]) ?? "python"
+            let code = firstStr(["code", "script", "source"]) ?? ""
+            return "\(lang)|||\(code)"
         case "open_app", "open_path", "graphify_query", "browser_open", "browser_navigate", "browser_goto":
             return firstStr(["app", "name", "path", "url", "query", "target", "argument", "arg"]) ?? ""
         case "browser_type":
@@ -983,6 +1180,36 @@ enum PowerShellTools {
             }
         }
 
+        // 5. XML <patch path="..."><old>...</old><new>...</new></patch>
+        searchStart = text.startIndex
+        while searchStart < text.endIndex, let openPatch = text.range(of: "<patch ", range: searchStart..<text.endIndex) {
+            if let fence = isProtected(openPatch.lowerBound) {
+                searchStart = fence.upperBound
+                continue
+            }
+            guard let gt = text.range(of: ">", range: openPatch.upperBound..<text.endIndex),
+                  let closePatch = text.range(of: "</patch>", range: gt.upperBound..<text.endIndex) else {
+                searchStart = openPatch.upperBound
+                continue
+            }
+            let attrs = String(text[openPatch.upperBound..<gt.lowerBound])
+            let body = String(text[gt.upperBound..<closePatch.lowerBound])
+            searchStart = closePatch.upperBound
+            if let pPath = OfficeEngine.extractAttr("path", from: attrs),
+               !pPath.isEmpty,
+               let oldOpen = body.range(of: "<old>"),
+               let oldClose = body.range(of: "</old>", range: oldOpen.upperBound..<body.endIndex),
+               let newOpen = body.range(of: "<new>", range: oldClose.upperBound..<body.endIndex),
+               let newClose = body.range(of: "</new>", range: newOpen.upperBound..<body.endIndex) {
+                let oldText = String(body[oldOpen.upperBound..<oldClose.lowerBound])
+                let newText = String(body[newOpen.upperBound..<newClose.lowerBound])
+                let combinedArg = "\(pPath)|||\(oldText)|||\(newText)"
+                if !placeholders.contains(combinedArg) {
+                    found.append((openPatch.lowerBound, ParsedToolCall(name: "patch_file", argument: combinedArg)))
+                }
+            }
+        }
+
         found.sort { $0.offset < $1.offset }
         return Array(found.prefix(12).map(\.call))
     }
@@ -996,13 +1223,19 @@ enum PowerShellTools {
             var rebuilt = ""
             var cursor = raw.startIndex
             for (idx, r) in protected.enumerated() {
-                rebuilt += String(raw[cursor..<r.lowerBound])
+                if r.lowerBound > cursor {
+                    rebuilt += String(raw[cursor..<r.lowerBound])
+                }
+                let spanStart = max(cursor, r.lowerBound)
+                guard spanStart <= r.upperBound else { continue }
                 let token = "__CLAW_CODE_SPAN_\(idx)__"
-                placeholders.append((token, String(raw[r])))
+                placeholders.append((token, String(raw[spanStart..<r.upperBound])))
                 rebuilt += token
                 cursor = r.upperBound
             }
-            rebuilt += String(raw[cursor..<raw.endIndex])
+            if cursor < raw.endIndex {
+                rebuilt += String(raw[cursor..<raw.endIndex])
+            }
             working = rebuilt
         }
 
@@ -1043,7 +1276,8 @@ enum PowerShellTools {
         for (openTag, closeTag) in [
             ("<｜DSML｜function_calls", "</｜DSML｜function_calls>"),
             ("<｜DSML｜invoke ", "</｜DSML｜invoke>"),
-            ("<invoke ", "</invoke>")
+            ("<invoke ", "</invoke>"),
+            ("<patch ", "</patch>")
         ] {
             while let s = cleaned.range(of: openTag),
                   let e = cleaned.range(of: closeTag, range: s.upperBound..<cleaned.endIndex) {
@@ -1058,7 +1292,7 @@ enum PowerShellTools {
             options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
-            of: #"</(?:tool|tool_call|invoke)>|<\|/tool\|>"#,
+            of: #"</(?:tool|tool_call|invoke|patch)>|<\|/tool\|>"#,
             with: "",
             options: .regularExpression
         )
@@ -1069,7 +1303,8 @@ enum PowerShellTools {
                 #"<\|tool\|"#,
                 #"<tool_call(?:\s|>|$)"#,
                 #"<｜DSML｜"#,
-                #"<invoke\s"#
+                #"<invoke\s"#,
+                #"<patch\s"#
             ] {
                 if let openPartial = cleaned.range(of: pattern, options: [.regularExpression, .backwards]) {
                     cleaned.removeSubrange(openPartial.lowerBound..<cleaned.endIndex)
@@ -1088,17 +1323,22 @@ enum PowerShellTools {
         var working = ""
         var cursor = text.startIndex
         for r in protected {
-            working += String(text[cursor..<r.lowerBound])
-            cursor = r.upperBound
+            if r.lowerBound > cursor {
+                working += String(text[cursor..<r.lowerBound])
+            }
+            cursor = max(cursor, r.upperBound)
         }
-        working += String(text[cursor..<text.endIndex])
+        if cursor < text.endIndex {
+            working += String(text[cursor..<text.endIndex])
+        }
         let patterns = [
-            #"</(?:tool|tool_call|invoke)>|<\|/tool\|>"#,
+            #"</(?:tool|tool_call|invoke|patch)>|<\|/tool\|>"#,
             #"<tool(?:\s|>|$)"#,
             #"<\|tool\|"#,
             #"<tool_call(?:\s|>|$)"#,
             #"<｜DSML｜"#,
-            #"<invoke\s"#
+            #"<invoke\s"#,
+            #"<patch\s"#
         ]
         return patterns.contains { working.range(of: $0, options: .regularExpression) != nil }
     }
@@ -1178,6 +1418,47 @@ enum PowerShellTools {
         return nil
     }
 
+    /// Combines the project build command with targeted Python checks when `.py` files were edited.
+    static func combinedVerifyCommand(baseCommand: String?, editedPaths: [String], workspacePath: String) -> String? {
+        let pyEdits = editedPaths.filter { $0.lowercased().hasSuffix(".py") }
+        let fm = FileManager.default
+        let venvPy = URL(fileURLWithPath: workspacePath).appendingPathComponent("swarms-runtime/.venv/bin/python").path
+        let swarmTests = URL(fileURLWithPath: workspacePath).appendingPathComponent("swarms-runtime/test_swarms_bridge.py").path
+
+        var pyVerifyCmd: String? = nil
+        if !pyEdits.isEmpty {
+            let touchesSwarms = pyEdits.contains { $0.contains("swarms") }
+            if touchesSwarms && fm.isExecutableFile(atPath: venvPy) && fm.fileExists(atPath: swarmTests) {
+                pyVerifyCmd = "\(shellSingleQuoted(venvPy)) -m unittest discover -s swarms-runtime -p \"test_*.py\" -v"
+            } else {
+                let existingPy = pyEdits.compactMap { rel -> String? in
+                    guard let url = resolveSafeURL(rel, workspacePath: workspacePath),
+                          fm.fileExists(atPath: url.path) else { return nil }
+                    return shellSingleQuoted(url.path)
+                }
+                if !existingPy.isEmpty {
+                    let pyBin = fm.isExecutableFile(atPath: venvPy) ? shellSingleQuoted(venvPy) : "python3"
+                    pyVerifyCmd = "\(pyBin) -m py_compile \(existingPy.joined(separator: " "))"
+                }
+            }
+        }
+
+        switch (baseCommand, pyVerifyCmd) {
+        case (.some(let base), .some(let py)):
+            let low = base.lowercased()
+            if low.contains("pytest") || low.contains("unittest") || low.contains("py_compile") {
+                return base
+            }
+            return "\(base) && \(py)"
+        case (.some(let base), .none):
+            return base
+        case (.none, .some(let py)):
+            return py
+        case (.none, .none):
+            return nil
+        }
+    }
+
     static func extendedEnvPath() -> String {
         let base = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -1225,6 +1506,8 @@ enum PowerShellTools {
 
     static func killProcessTree(pid: pid_t) {
         guard pid > 1 else { return }
+        let ownPgid = getpgrp()
+        let childPgid = getpgid(pid)
         let pkill = Process()
         pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
         pkill.arguments = ["-TERM", "-P", "\(pid)"]
@@ -1232,8 +1515,12 @@ enum PowerShellTools {
         pkill.standardOutput = FileHandle.nullDevice
         pkill.standardError = FileHandle.nullDevice
         try? pkill.run()
+        pkill.waitUntilExit()
+        if childPgid > 1 && childPgid == pid && childPgid != ownPgid {
+            kill(-childPgid, SIGTERM)
+        }
         kill(pid, SIGTERM)
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.6) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) {
             // Only send SIGKILL if the process is still alive (prevents signaling a reused PID)
             guard kill(pid, 0) == 0 else { return }
             let pkillForce = Process()
@@ -1243,6 +1530,10 @@ enum PowerShellTools {
             pkillForce.standardOutput = FileHandle.nullDevice
             pkillForce.standardError = FileHandle.nullDevice
             try? pkillForce.run()
+            pkillForce.waitUntilExit()
+            if childPgid > 1 && childPgid == pid && childPgid != ownPgid {
+                kill(-childPgid, SIGKILL)
+            }
             kill(pid, SIGKILL)
         }
     }
@@ -1256,10 +1547,52 @@ enum PowerShellTools {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let blocked = [
             "rm -rf /", "rm -fr /", "rm -rf ~", "rm -fr ~",
-            "rm -rf /*", "rm -fr /*", ":(){", "sudo ", "mkfs",
-            "dd if=", "shutdown", "reboot", "diskutil erase"
+            "rm -rf /*", "rm -fr /*", ":(){", "sudo ", "pkexec ", "doas ",
+            "env sudo", "command sudo", "chmod 777", "chmod -r 777",
+            "with administrator privileges",
+            "security dump-keychain", "security find-generic-password",
+            "security find-internet-password", "security unlock-keychain",
+            "spctl --master-disable", "csrutil ", "nvram ",
+            "mkfs", "dd if=", "shutdown", "reboot", "diskutil erase"
         ]
-        return blocked.contains { collapsed.contains($0) }
+        if blocked.contains(where: { collapsed.contains($0) }) {
+            return true
+        }
+        let regexBlocked = [
+            #"(?:curl|wget)\s+[^|\n]+\|\s*(?:ba|z)?sh\b"#,
+            #"(?:ba|z)?sh\s+<\(\s*(?:curl|wget)"#,
+            #"base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba|z)?sh\b"#
+        ]
+        return regexBlocked.contains { collapsed.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    private static func trimIncompleteUTF8Tail(_ data: Data) -> Data {
+        guard !data.isEmpty else { return data }
+        var end = data.count
+        var contCount = 0
+        while end > 0 && (data[end - 1] & 0xC0) == 0x80 && contCount < 3 {
+            end -= 1
+            contCount += 1
+        }
+        guard end > 0 else { return data }
+        let lead = data[end - 1]
+        let expectedLen: Int
+        if lead < 0x80 {
+            expectedLen = 1
+        } else if (lead & 0xE0) == 0xC0 {
+            expectedLen = 2
+        } else if (lead & 0xF0) == 0xE0 {
+            expectedLen = 3
+        } else if (lead & 0xF8) == 0xF0 {
+            expectedLen = 4
+        } else {
+            return Data(data.prefix(end - 1))
+        }
+        let haveLen = data.count - (end - 1)
+        if haveLen < expectedLen {
+            return Data(data.prefix(end - 1))
+        }
+        return data
     }
 
     static func readBoundedPipeData(from handle: FileHandle, maxBytes: Int = 262_144) -> (data: Data, truncated: Bool) {
@@ -1280,6 +1613,9 @@ enum PowerShellTools {
                 truncated = true
             }
         }
+        if truncated {
+            collected = trimIncompleteUTF8Tail(collected)
+        }
         return (collected, truncated)
     }
 
@@ -1289,7 +1625,17 @@ enum PowerShellTools {
             return LocalToolResult(toolName: "shell", commandUsed: command, usedRTK: false, output: "Güvenlik politikası gereği engellendi: \(command)", succeeded: false, editRecord: nil)
         }
 
-        let isLongRunning = lower.contains("swift build") || lower.contains("xcodebuild") || lower.contains("build_app.sh") || lower.contains("graphify") || lower.contains("npm run") || lower.contains("cargo ")
+        let isLongRunning = lower.contains("swift build")
+            || lower.contains("swift test")
+            || lower.contains("xcodebuild")
+            || lower.contains("build_app.sh")
+            || lower.contains("graphify")
+            || lower.contains("npm run")
+            || lower.contains("npm test")
+            || lower.contains("pnpm test")
+            || lower.contains("pytest")
+            || lower.contains("unittest")
+            || lower.contains("cargo ")
         let effectiveTimeout = timeoutSeconds ?? (isLongRunning ? 180.0 : 45.0)
 
         let rtkBin = which("rtk")
@@ -1450,20 +1796,22 @@ enum PowerShellTools {
 
     private static func canonicalURL(for rawURL: URL) -> URL {
         let fm = FileManager.default
-        var current = rawURL.standardizedFileURL
-        var trailing: [String] = []
-        while !fm.fileExists(atPath: current.path) {
-            let last = current.lastPathComponent
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { break }
-            trailing.append(last)
-            current = parent
+        // Walk components resolving symlinks BEFORE collapsing `..` so symlink/../escape cannot mask traversal.
+        var current = URL(fileURLWithPath: "/")
+        for comp in rawURL.pathComponents {
+            if comp == "/" || comp == "." || comp.isEmpty { continue }
+            if comp == ".." {
+                if current.path != "/" {
+                    current = current.deletingLastPathComponent()
+                }
+            } else {
+                current = current.appendingPathComponent(comp, isDirectory: false)
+                if fm.fileExists(atPath: current.path) {
+                    current = current.resolvingSymlinksInPath()
+                }
+            }
         }
-        var resolved = current.resolvingSymlinksInPath().standardizedFileURL
-        for comp in trailing.reversed() {
-            resolved.appendPathComponent(comp, isDirectory: false)
-        }
-        return resolved.standardizedFileURL
+        return current.standardizedFileURL
     }
 
     private static func isPath(_ candidate: String, insideRoot root: String) -> Bool {
@@ -1472,7 +1820,7 @@ enum PowerShellTools {
         return normCandidate == normRoot || normCandidate.hasPrefix(normRoot.hasSuffix("/") ? normRoot : normRoot + "/")
     }
 
-    static func resolveSafeURL(_ pathString: String, workspacePath: String, additionalAllowedRoots: [String] = []) -> URL? {
+    static func resolveSafeURL(_ pathString: String, workspacePath: String, additionalAllowedRoots: [String] = [], forWrite: Bool = false) -> URL? {
         let cleanWS = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWS.isEmpty else { return nil }
 
@@ -1518,11 +1866,15 @@ enum PowerShellTools {
             return nil
         }
 
-        var allowedRoots: [String] = [
-            wsURL.path,
-            canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw")).path,
-            canonicalURL(for: URL(fileURLWithPath: NSTemporaryDirectory())).path
-        ]
+        let openClawRoot = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw")).path
+        let openClawWorkspace = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw/workspace")).path
+        var allowedRoots: [String] = [wsURL.path]
+        if forWrite {
+            allowedRoots.append(openClawWorkspace)
+        } else {
+            allowedRoots.append(openClawRoot)
+            allowedRoots.append(canonicalURL(for: URL(fileURLWithPath: NSTemporaryDirectory())).path)
+        }
         for extra in additionalAllowedRoots {
             let trimmed = extra.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -1537,7 +1889,7 @@ enum PowerShellTools {
     }
 
     static func rollbackFileEdit(_ record: FileEditRecord, workspacePath: String) -> (Bool, String) {
-        guard let targetURL = resolveSafeURL(record.relativePath, workspacePath: workspacePath) else {
+        guard let targetURL = resolveSafeURL(record.relativePath, workspacePath: workspacePath, forWrite: true) else {
             return (false, "Geçersiz dosya yolu.")
         }
         let wsCanon = canonicalURL(for: URL(fileURLWithPath: workspacePath))
@@ -1566,8 +1918,13 @@ enum PowerShellTools {
                 return (false, "Geçerli yedek dosyası bulunamadı: \(record.backupPath)")
             }
             do {
+                let preservedPerms = ((try? fm.attributesOfItem(atPath: targetURL.path))?[.posixPermissions]
+                    ?? (try? fm.attributesOfItem(atPath: backupCanon.path))?[.posixPermissions])
                 let oldData = try Data(contentsOf: backupCanon)
                 try oldData.write(to: targetURL, options: [.atomic])
+                if let preservedPerms {
+                    try? fm.setAttributes([.posixPermissions: preservedPerms], ofItemAtPath: targetURL.path)
+                }
                 return (true, "Eski sürüm geri yüklendi: \(record.relativePath)")
             } catch {
                 return (false, "Geri yükleme hatası: \(error.localizedDescription)")
@@ -1585,7 +1942,9 @@ enum PowerShellTools {
         let lower = trimmed.lowercased()
         let sensitiveMarkers = [
             "~/.ssh", "/.ssh/", "~/.gnupg", "/.gnupg/", "~/.openclaw/identity",
-            "/etc/shadow", "/etc/passwd", "--output", "--pre=", "--pre ", "-o/"
+            ".auth-token", "config-v4.json",
+            "/etc/shadow", "/etc/passwd", "--output", "--pre=", "--pre ", "-o/", "-o ",
+            "-exec", "-delete", "--upload-pack", "--receive-pack"
         ]
         if sensitiveMarkers.contains(where: { lower.contains($0) }) {
             return false
@@ -1598,9 +1957,16 @@ enum PowerShellTools {
         let second = (idx + 1 < parts.count) ? parts[idx + 1].lowercased() : ""
         let readOnlyCommands: Set<String> = ["ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "which", "echo", "stat", "file", "uname", "sw_vers", "df", "date"]
         if readOnlyCommands.contains(exe) {
+            if exe == "tail" && parts.dropFirst(idx + 1).contains(where: { $0 == "-f" || $0 == "--follow" || $0 == "-F" }) {
+                return false
+            }
             return true
         }
         if exe == "git" {
+            let unsafeGitArgs = parts.dropFirst(idx + 1).map { $0.lowercased() }
+            if unsafeGitArgs.contains(where: { $0 == "-c" || $0.hasPrefix("--exec") }) {
+                return false
+            }
             let safeGitSubcommands: Set<String> = ["status", "diff", "log", "branch", "show", "rev-parse", "ls-files"]
             return safeGitSubcommands.contains(second)
         }
@@ -1704,10 +2070,29 @@ enum PowerShellTools {
                 let startLine = max(1, min(rawStart, max(1, lines.count)))
                 let rawEnd = readParts.count >= 3 ? (Int(readParts[2].trimmingCharacters(in: .whitespaces)) ?? (startLine + 249)) : (startLine + 249)
                 let endLine = max(startLine, min(rawEnd, lines.count))
-                let numbered = (startLine...endLine).map { idx in "\(idx): \(lines[idx - 1])" }.joined(separator: "\n")
-                let clipped = numbered.count > 14000 ? String(numbered.prefix(14000)) + "\n... [kısaltıldı]" : numbered
-                let header = "[\(fileArg) · Satır \(startLine)-\(endLine) / \(lines.count)]\n"
-                return LocalToolResult(toolName: name, commandUsed: argument, usedRTK: false, output: header + clipped, succeeded: true, editRecord: nil)
+                var sliceLines: [String] = []
+                var charTotal = 0
+                var actualEnd = startLine - 1
+                var wasClipped = false
+                for idx in startLine...endLine {
+                    let formatted = "\(idx): \(lines[idx - 1])"
+                    if !sliceLines.isEmpty && charTotal + formatted.count + 1 > 13500 {
+                        wasClipped = true
+                        break
+                    }
+                    sliceLines.append(formatted)
+                    charTotal += formatted.count + 1
+                    actualEnd = idx
+                }
+                let shownText = sliceLines.joined(separator: "\n")
+                let bodyText: String
+                if wasClipped && actualEnd < lines.count {
+                    bodyText = shownText + "\n... [kısaltıldı · Satır \(startLine)-\(actualEnd) gösterildi; devamı: <tool name=\"read_file\">\(fileArg)|||\(actualEnd + 1)|||\(min(lines.count, actualEnd + 250))</tool>]"
+                } else {
+                    bodyText = shownText.count > 14000 ? String(shownText.prefix(14000)) + "\n... [kısaltıldı]" : shownText
+                }
+                let header = "[\(fileArg) · Satır \(startLine)-\(actualEnd) / \(lines.count)]\n"
+                return LocalToolResult(toolName: name, commandUsed: argument, usedRTK: false, output: header + bodyText, succeeded: true, editRecord: nil)
             }
             if content.count > 14000 {
                 var headLines: [String] = []
@@ -1740,8 +2125,8 @@ enum PowerShellTools {
             }
             let posixEscaped = shellSingleQuoted(query)
             let cmd = which("rg").isEmpty
-                ? "grep -rnI --exclude-dir=.git --exclude-dir=.build --exclude-dir=build --exclude-dir=.venv --exclude-dir=venv --exclude-dir=node_modules --exclude-dir=.clawoffice-backups --exclude-dir=DerivedData -F -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
-                : "rg -n --no-heading --fixed-strings --glob '!.git' --glob '!.build' --glob '!build' --glob '!.venv' --glob '!venv' --glob '!*/.venv/**' --glob '!.clawoffice-backups' --glob '!node_modules' --glob '!DerivedData' --glob '!*.png' --glob '!*.icns' -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
+                ? "grep -rnI --exclude-dir=.git --exclude-dir=.build --exclude-dir=build --exclude-dir=.venv --exclude-dir=venv --exclude-dir=node_modules --exclude-dir=.clawoffice-backups --exclude-dir=DerivedData --exclude-dir=graphify-out -F -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
+                : "rg -n --no-heading --fixed-strings --glob '!.git' --glob '!.build' --glob '!build' --glob '!.venv' --glob '!venv' --glob '!*/.venv/**' --glob '!.clawoffice-backups' --glob '!node_modules' --glob '!DerivedData' --glob '!graphify-out' --glob '!graphify-out/**' --glob '!*.png' --glob '!*.icns' -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
             let res = await runCommand(cmd, workspacePath: searchRootPath, wrapWithRTK: false)
             if res.succeeded && (res.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || res.output.contains("(Çıktı yok · exit 0)")) {
                 return LocalToolResult(toolName: name, commandUsed: query, usedRTK: false, output: "Eşleşme bulunamadı.", succeeded: true, editRecord: nil)
@@ -1778,25 +2163,49 @@ enum PowerShellTools {
             guard allowWrites else {
                 return LocalToolResult(toolName: name, commandUsed: "write_file", usedRTK: false, output: "Güvenlik ayarı: Dosya yazma kapalı. Sanal Ofis üst çubuğundan etkinleştirin.", succeeded: false, editRecord: nil)
             }
-            let parts = argument.components(separatedBy: "|||")
-            guard parts.count >= 2 else {
-                return LocalToolResult(toolName: name, commandUsed: "write_file", usedRTK: false, output: "Format hatası. Beklenen: yol/dosya|||içerik", succeeded: false, editRecord: nil)
+            let relPath: String
+            let newContent: String
+            if let jsonObj = parseJSONObjectArg(argument),
+               let p = jsonStringValue(jsonObj, keys: ["path", "Path", "TargetFile", "target_file", "file_path", "file"]),
+               !p.isEmpty,
+               let c = jsonStringValue(jsonObj, keys: ["content", "Content", "CodeContent", "text", "body"]) {
+                relPath = p
+                newContent = c
+            } else {
+                let parts = argument.components(separatedBy: "|||")
+                guard parts.count >= 2 else {
+                    return LocalToolResult(toolName: name, commandUsed: "write_file", usedRTK: false, output: "Format hatası. Beklenen: yol/dosya|||içerik (veya JSON)", succeeded: false, editRecord: nil)
+                }
+                relPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                newContent = parts.dropFirst().joined(separator: "|||")
             }
-            let relPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let newContent = parts.dropFirst().joined(separator: "|||")
-            return performSafeWrite(relPath: relPath, newContent: newContent, agentName: agentName, workspacePath: workspacePath, summary: "Dosya yazıldı")
+            let writeRes = performSafeWrite(relPath: relPath, newContent: newContent, agentName: agentName, workspacePath: workspacePath, summary: "Dosya yazıldı")
+            return await appendInstantSyntaxDiagnosticsIfApplicable(writeRes, relPath: relPath, workspacePath: workspacePath)
 
         case "patch_file":
             guard allowWrites else {
                 return LocalToolResult(toolName: name, commandUsed: "patch_file", usedRTK: false, output: "Güvenlik ayarı: Dosya yazma kapalı.", succeeded: false, editRecord: nil)
             }
-            let parts = argument.components(separatedBy: "|||")
-            guard parts.count >= 3 else {
-                return LocalToolResult(toolName: name, commandUsed: "patch_file", usedRTK: false, output: "Format hatası. Beklenen: yol/dosya|||eski|||yeni", succeeded: false, editRecord: nil)
+            let relPath: String
+            let oldSnippet: String
+            let newSnippet: String
+            if let jsonObj = parseJSONObjectArg(argument),
+               let p = jsonStringValue(jsonObj, keys: ["path", "Path", "TargetFile", "target_file", "file_path", "file"]),
+               !p.isEmpty,
+               let o = jsonStringValue(jsonObj, keys: ["old", "old_string", "old_text", "TargetContent", "target_content", "search"]),
+               let n = jsonStringValue(jsonObj, keys: ["new", "new_string", "new_text", "ReplacementContent", "replacement_content", "replace"]) {
+                relPath = p
+                oldSnippet = o
+                newSnippet = n
+            } else {
+                let parts = argument.components(separatedBy: "|||")
+                guard parts.count >= 3 else {
+                    return LocalToolResult(toolName: name, commandUsed: "patch_file", usedRTK: false, output: "Format hatası. Beklenen: yol/dosya|||eski|||yeni (veya JSON)", succeeded: false, editRecord: nil)
+                }
+                relPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                oldSnippet = parts[1]
+                newSnippet = parts.dropFirst(2).joined(separator: "|||")
             }
-            let relPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let oldSnippet = parts[1]
-            let newSnippet = parts.dropFirst(2).joined(separator: "|||")
             guard let target = resolveSafeURL(relPath, workspacePath: workspacePath),
                   let current = try? String(contentsOf: target, encoding: .utf8) else {
                 return LocalToolResult(toolName: name, commandUsed: relPath, usedRTK: false, output: "Yamalanacak dosya okunamadı: \(relPath)", succeeded: false, editRecord: nil)
@@ -1807,7 +2216,8 @@ enum PowerShellTools {
 
             switch smartPatchDetailed(current: current, oldSnippet: oldSnippet, newSnippet: newSnippet) {
             case .applied(let updated):
-                return performSafeWrite(relPath: relPath, newContent: updated, agentName: agentName, workspacePath: workspacePath, summary: "Akıllı yama (patch) uygulandı")
+                let patchRes = performSafeWrite(relPath: relPath, newContent: updated, agentName: agentName, workspacePath: workspacePath, summary: "Akıllı yama (patch) uygulandı")
+                return await appendInstantSyntaxDiagnosticsIfApplicable(patchRes, relPath: relPath, workspacePath: workspacePath)
             case .ambiguous(let count):
                 return LocalToolResult(toolName: name, commandUsed: relPath, usedRTK: false, output: "Belirsiz yama: Eski kod parçası dosyada \(count) kez geçiyor; daha fazla çevre bağlamı ekleyin: \(relPath)", succeeded: false, editRecord: nil)
             case .notFound:
@@ -1818,22 +2228,38 @@ enum PowerShellTools {
             guard allowWrites else {
                 return LocalToolResult(toolName: name, commandUsed: "multi_patch", usedRTK: false, output: "Güvenlik ayarı: Dosya yazma kapalı.", succeeded: false, editRecord: nil)
             }
-            let parts = argument.components(separatedBy: "|||")
-            guard parts.count >= 3 && (parts.count - 1).isMultiple(of: 2) else {
-                return LocalToolResult(toolName: name, commandUsed: "multi_patch", usedRTK: false, output: "Format hatası. Beklenen: yol/dosya|||eski1|||yeni1|||eski2|||yeni2...", succeeded: false, editRecord: nil)
+            let relPath: String
+            var patchPairs: [(old: String, new: String)] = []
+            if let jsonObj = parseJSONObjectArg(argument),
+               let p = jsonStringValue(jsonObj, keys: ["path", "Path", "TargetFile", "target_file", "file_path", "file"]),
+               !p.isEmpty,
+               let chunks = (jsonObj["edits"] as? [[String: Any]]) ?? (jsonObj["patches"] as? [[String: Any]]) ?? (jsonObj["ReplacementChunks"] as? [[String: Any]]),
+               !chunks.isEmpty {
+                relPath = p
+                for chunk in chunks {
+                    let o = jsonStringValue(chunk, keys: ["old", "old_string", "old_text", "TargetContent", "target_content", "search"]) ?? ""
+                    let n = jsonStringValue(chunk, keys: ["new", "new_string", "new_text", "ReplacementContent", "replacement_content", "replace"]) ?? ""
+                    patchPairs.append((o, n))
+                }
+            } else {
+                let parts = argument.components(separatedBy: "|||")
+                guard parts.count >= 3 && (parts.count - 1).isMultiple(of: 2) else {
+                    return LocalToolResult(toolName: name, commandUsed: "multi_patch", usedRTK: false, output: "Format hatası. Beklenen: yol/dosya|||eski1|||yeni1|||eski2|||yeni2... (veya JSON)", succeeded: false, editRecord: nil)
+                }
+                relPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                let pairCount = (parts.count - 1) / 2
+                for idx in 0..<pairCount {
+                    patchPairs.append((parts[1 + idx * 2], parts[2 + idx * 2]))
+                }
             }
-            let relPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
             guard let target = resolveSafeURL(relPath, workspacePath: workspacePath),
                   var workingContent = try? String(contentsOf: target, encoding: .utf8) else {
                 return LocalToolResult(toolName: name, commandUsed: relPath, usedRTK: false, output: "Çoklu yama dosyası okunamadı: \(relPath)", succeeded: false, editRecord: nil)
             }
-            let pairCount = (parts.count - 1) / 2
             var appliedCount = 0
-            for idx in 0..<pairCount {
-                let oldBlock = parts[1 + idx * 2]
-                let newBlock = parts[2 + idx * 2]
-                if oldBlock == newBlock { continue }
-                switch smartPatchDetailed(current: workingContent, oldSnippet: oldBlock, newSnippet: newBlock) {
+            for (idx, pair) in patchPairs.enumerated() {
+                if pair.old == pair.new { continue }
+                switch smartPatchDetailed(current: workingContent, oldSnippet: pair.old, newSnippet: pair.new) {
                 case .applied(let updated):
                     workingContent = updated
                     appliedCount += 1
@@ -1846,7 +2272,8 @@ enum PowerShellTools {
             guard appliedCount > 0 else {
                 return LocalToolResult(toolName: name, commandUsed: relPath, usedRTK: false, output: "Çoklu yama atlandı: Net değişiklik yok.", succeeded: false, editRecord: nil)
             }
-            return performSafeWrite(relPath: relPath, newContent: workingContent, agentName: agentName, workspacePath: workspacePath, summary: "Çoklu akıllı yama (\(appliedCount) blok)")
+            let multiRes = performSafeWrite(relPath: relPath, newContent: workingContent, agentName: agentName, workspacePath: workspacePath, summary: "Çoklu akıllı yama (\(appliedCount) blok)")
+            return await appendInstantSyntaxDiagnosticsIfApplicable(multiRes, relPath: relPath, workspacePath: workspacePath)
 
         case "graphify_query":
             let escaped = shellSingleQuoted(argument.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -1880,6 +2307,9 @@ enum PowerShellTools {
             return await runCommand("open -a \(cleanApp)", workspacePath: workspacePath, wrapWithRTK: false)
 
         case "open_path":
+            guard allowWrites else {
+                return LocalToolResult(toolName: name, commandUsed: argument, usedRTK: false, output: "Güvenlik ayarı: Dosya/uygulama açma salt-okunur modda kapalı.", succeeded: false, editRecord: nil)
+            }
             let rawPath = argument.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawPath.isEmpty, !rawPath.hasPrefix("-"),
                   let safeTarget = resolveSafeURL(rawPath, workspacePath: workspacePath) else {
@@ -1890,6 +2320,20 @@ enum PowerShellTools {
         case "system_info":
             let cmd = "echo '=== macOS SİSTEM BİLGİSİ ===' && sw_vers && echo '--- Disk Durumu ---' && (df -h / /Volumes/DATA 2>/dev/null || df -h /) && echo '--- Geliştirici Ortamı ---' && (which swift xcodebuild code brew rtk graphify 2>/dev/null || true)"
             return await runCommand(cmd, workspacePath: workspacePath, wrapWithRTK: false)
+
+        case "memory_fetch":
+            let obsId = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !obsId.isEmpty, let archived = MemoryIndexService.shared.fetchObservation(id: obsId) else {
+                return LocalToolResult(toolName: name, commandUsed: obsId, usedRTK: false, output: "Arşivlenmiş gözlem bulunamadı (\(obsId)).", succeeded: false, editRecord: nil)
+            }
+            return LocalToolResult(toolName: name, commandUsed: obsId, usedRTK: false, output: "[\(archived.toolName) tam arşiv]\n\(archived.content)", succeeded: true, editRecord: nil)
+
+        case "run_sandbox_code":
+            let parts = argument.components(separatedBy: "|||")
+            let lang = parts.count > 1 ? parts[0] : "python"
+            let code = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : argument
+            let res = await CapabilityBridgeService.runSandboxCode(language: lang, code: code)
+            return LocalToolResult(toolName: name, commandUsed: "sandbox:\(lang)", usedRTK: false, output: res.output, succeeded: res.succeeded, editRecord: nil)
 
         case "rebuild_and_restart", "self_rebuild":
             guard allowWrites else {
@@ -1934,7 +2378,38 @@ enum PowerShellTools {
         return nil
     }
 
-    static func performSelfRebuild(workspacePath: String = AppConfig.detectDefaultWorkspacePath(), timeoutSeconds: TimeInterval = 240) async -> (Bool, String) {
+    private static func isRunningUnderTests() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil
+    }
+
+    private static func encodeJSONToolArgs(_ dict: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict),
+              let str = String(data: data, encoding: .utf8) else { return nil }
+        return str
+    }
+
+    private static func parseJSONObjectArg(_ raw: String) -> [String: Any]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    private static func jsonStringValue(_ dict: [String: Any], keys: [String]) -> String? {
+        for k in keys {
+            if let s = dict[k] as? String { return s }
+        }
+        return nil
+    }
+
+    static func performSelfRebuild(
+        workspacePath: String = AppConfig.detectDefaultWorkspacePath(),
+        timeoutSeconds: TimeInterval = 240,
+        allowTerminateAndRelaunch: Bool = true
+    ) async -> (Bool, String) {
         guard let projectDir = resolveSelfProjectDirectory(preferred: workspacePath) else {
             return (false, "Crims Office kaynak proje klasörü (Package.swift + build_app.sh) bulunamadı.")
         }
@@ -1942,9 +2417,18 @@ enum PowerShellTools {
         guard buildRes.succeeded else {
             return (false, "Derleme başarısız:\n\(buildRes.output)")
         }
+        let stageRes = await runCommand("/bin/bash ./build_app.sh --skip-build --stage-only", workspacePath: projectDir, wrapWithRTK: false, timeoutSeconds: 90)
+        guard stageRes.succeeded else {
+            return (false, "Paketleme / imzalama hazırlığı başarısız:\n\(stageRes.output)")
+        }
+        ConfigStore.shared.flush()
+        if !allowTerminateAndRelaunch || isRunningUnderTests() {
+            return (true, "Başarıyla derlendi ve build/Crims Office.app içine paketlendi (test/aşama modu).")
+        }
         let pid = ProcessInfo.processInfo.processIdentifier
         let quotedDir = shellSingleQuoted(projectDir)
-        let script = "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; cd \(quotedDir) && /bin/bash ./build_app.sh --skip-build > /tmp/clawoffice-rebuild.log 2>&1"
+        let stagedApp = shellSingleQuoted(projectDir + "/build/Crims Office.app")
+        let script = "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; cd \(quotedDir) && (/bin/bash ./build_app.sh --skip-build > /tmp/clawoffice-rebuild.log 2>&1 || open \(stagedApp))"
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-c", script]
@@ -1954,21 +2438,25 @@ enum PowerShellTools {
         } catch {
             return (false, "Paketleme betiği başlatılamadı: \(error.localizedDescription)")
         }
-        ConfigStore.shared.flush()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            NSApp.terminate(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            NSApp?.terminate(nil)
         }
         return (true, "Başarıyla derlendi, paketleniyor ve yeniden başlatılıyor.")
     }
 
     static func triggerAppRelaunch() {
+        ConfigStore.shared.flush()
+        if isRunningUnderTests() { return }
         let fm = FileManager.default
         let detectedBuildApp = resolveSelfProjectDirectory(preferred: nil).map { $0 + "/build/Crims Office.app" }
+        let userAppsApp = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Crims Office.app").path
         let targetApp: String
         if Bundle.main.bundlePath.hasSuffix(".app") {
             targetApp = Bundle.main.bundlePath
         } else if fm.fileExists(atPath: "/Applications/Crims Office.app") {
             targetApp = "/Applications/Crims Office.app"
+        } else if fm.fileExists(atPath: userAppsApp) {
+            targetApp = userAppsApp
         } else if let detectedBuildApp, fm.fileExists(atPath: detectedBuildApp) {
             targetApp = detectedBuildApp
         } else {
@@ -1981,15 +2469,55 @@ enum PowerShellTools {
         p.arguments = ["-c", script]
         p.standardInput = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return }
-        ConfigStore.shared.flush()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            NSApp.terminate(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            NSApp?.terminate(nil)
         }
     }
 
+    private static func appendInstantSyntaxDiagnosticsIfApplicable(_ res: LocalToolResult, relPath: String, workspacePath: String) async -> LocalToolResult {
+        guard res.succeeded,
+              let url = resolveSafeURL(relPath, workspacePath: workspacePath, forWrite: true) else {
+            return res
+        }
+        let ext = url.pathExtension.lowercased()
+        let cmd: String?
+        if ext == "swift" {
+            cmd = "swiftc -parse \(shellSingleQuoted(url.path))"
+        } else if ext == "py" {
+            let pyBin = which("python3")
+            cmd = pyBin.isEmpty ? nil : "\(shellSingleQuoted(pyBin)) -m py_compile \(shellSingleQuoted(url.path))"
+        } else {
+            cmd = nil
+        }
+        guard let cmd else { return res }
+        let check = await runCommand(cmd, workspacePath: workspacePath, wrapWithRTK: false, timeoutSeconds: 8)
+        guard !check.succeeded else { return res }
+        let diag = check.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LocalToolResult(
+            toolName: res.toolName,
+            commandUsed: res.commandUsed,
+            usedRTK: res.usedRTK,
+            output: res.output + "\n\n⚠️ [ANLIK ACI SÖZDİZİMİ KONTROLÜ (`\(ext)`)]:\n\(String(diag.prefix(1200)))\nHemen `patch_file` ile bu sözdizimi hatasını düzelt.",
+            succeeded: res.succeeded,
+            editRecord: res.editRecord
+        )
+    }
+
     private static func performSafeWrite(relPath: String, newContent: String, agentName: String, workspacePath: String, summary: String) -> LocalToolResult {
-        guard let targetURL = resolveSafeURL(relPath, workspacePath: workspacePath) else {
+        guard let targetURL = resolveSafeURL(relPath, workspacePath: workspacePath, forWrite: true) else {
             return LocalToolResult(toolName: "write_file", commandUsed: relPath, usedRTK: false, output: "Güvenlik engeli: Bu dizine yazılamaz.", succeeded: false, editRecord: nil)
+        }
+        let lowerRel = relPath.lowercased()
+        let isExemptTestOrDoc = lowerRel.contains("tests/") || lowerRel.hasSuffix(".md")
+        if !isExemptTestOrDoc && SecretRedactor.containsRedactedPlaceholder(newContent) {
+            return LocalToolResult(
+                toolName: "write_file",
+                commandUsed: relPath,
+                usedRTK: false,
+                output: "Güvenlik engeli (SecretRedactor Writeback Block): Maskelenmiş [SECRET_ENV_*] yer tutucusu kaynak dosyaya geri yazılamaz.",
+                succeeded: false,
+                editRecord: nil
+            )
         }
         let fm = FileManager.default
         var targetIsDir: ObjCBool = false
@@ -2122,7 +2650,15 @@ enum PowerShellTools {
         }
         if lineMatches.count == 1, let startIdx = lineMatches.first {
             var newLines = currentLines
-            let replacementLines = normNew.components(separatedBy: "\n")
+            var replacementLines = normNew.components(separatedBy: "\n")
+            let targetIndent = String(currentLines[startIdx].prefix(while: { $0 == " " || $0 == "\t" }))
+            if !targetIndent.isEmpty,
+               let firstNonEmptyNew = replacementLines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+               firstNonEmptyNew.prefix(while: { $0 == " " || $0 == "\t" }).isEmpty {
+                replacementLines = replacementLines.map { line in
+                    line.trimmingCharacters(in: .whitespaces).isEmpty ? "" : (targetIndent + line)
+                }
+            }
             newLines.replaceSubrange(startIdx..<(startIdx + rawOldLines.count), with: replacementLines)
             let joined = newLines.joined(separator: "\n")
             return .applied(usesCRLF ? joined.replacingOccurrences(of: "\n", with: "\r\n") : joined)

@@ -12,18 +12,35 @@ final class ConfigStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
         let fm = FileManager.default
-        let dir = base.appendingPathComponent("CrimsOffice", isDirectory: true)
-        let targetURL = dir.appendingPathComponent("config-v4.json")
+        let appSupportDir = base.appendingPathComponent("CrimsOffice", isDirectory: true)
+        let appSupportURL = appSupportDir.appendingPathComponent("config-v4.json")
         let legacyURL = base.appendingPathComponent("ClawOffice", isDirectory: true).appendingPathComponent("config-v4.json")
         try? fm.createDirectory(
-            at: dir,
+            at: appSupportDir,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        if !fm.fileExists(atPath: targetURL.path), fm.fileExists(atPath: legacyURL.path) {
-            try? fm.copyItem(at: legacyURL, to: targetURL)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupportDir.path)
+
+        let targetURL: URL
+        if let runtimeDir = MemoryIndexService.resolveDataRuntimeDirectory() {
+            let dataCfgURL = runtimeDir.appendingPathComponent("config-v4.json")
+            if !fm.fileExists(atPath: dataCfgURL.path) {
+                if fm.fileExists(atPath: appSupportURL.path) {
+                    try? fm.copyItem(at: appSupportURL, to: dataCfgURL)
+                    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dataCfgURL.path)
+                } else if fm.fileExists(atPath: legacyURL.path) {
+                    try? fm.copyItem(at: legacyURL, to: dataCfgURL)
+                    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dataCfgURL.path)
+                }
+            }
+            targetURL = dataCfgURL
+        } else {
+            if !fm.fileExists(atPath: appSupportURL.path), fm.fileExists(atPath: legacyURL.path) {
+                try? fm.copyItem(at: legacyURL, to: appSupportURL)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: appSupportURL.path)
+            }
+            targetURL = appSupportURL
         }
         let kc: KeychainStore? = KeychainStore.isNonInteractiveProcess ? nil : .shared
         self.init(fileURL: targetURL, keychain: kc)
@@ -118,6 +135,18 @@ final class ConfigStore {
             didNormalize = true
         }
 
+        // One-time schema v4 migration: populate ProviderCapabilities & cloud-ready defaults while keeping ModelSelectionMode intact
+        if cfg.schemaVersion < 4 {
+            for i in cfg.providers.indices {
+                cfg.providers[i].capabilities = ProviderCapabilities.defaults(
+                    for: cfg.providers[i].kind,
+                    baseURL: cfg.providers[i].normalizedBaseURL
+                )
+            }
+            cfg.schemaVersion = 4
+            didNormalize = true
+        }
+
         // Merge any missing built-in connector templates (e.g. Hostinger, GitHub, Cloudflare)
         let existingSlugs = Set(cfg.connectors.map { $0.slug.lowercased() })
         for builtInConn in ServiceConnector.builtInCatalog() where !existingSlugs.contains(builtInConn.slug.lowercased()) {
@@ -139,19 +168,31 @@ final class ConfigStore {
             cfg.agents[i].agyConversationId = nil
             let rawAvatar = cfg.agents[i].avatarAsset.trimmingCharacters(in: .whitespacesAndNewlines)
             if rawAvatar.isEmpty || !OfficeAvatarPreset.allPresets.contains(where: { $0.assetName == rawAvatar }) {
-                cfg.agents[i].avatarAsset = OfficeAvatarPreset.defaultAsset(forIndex: i)
+                let rec = OfficeAvatarPreset.recommendedPreset(
+                    forName: cfg.agents[i].name,
+                    title: cfg.agents[i].title,
+                    fallbackIndex: i
+                )
+                cfg.agents[i].avatarAsset = rec.assetName
+                if ["#E11D48", "#EC4899", "#FB7185", "#DC2626"].contains(cfg.agents[i].accentHex.uppercased()) {
+                    cfg.agents[i].accentHex = rec.accentHex
+                }
+                if rawAvatar.hasPrefix("bikini_") {
+                    cfg.useIllustratedFloorBackdrop = false
+                }
                 didNormalize = true
             }
 
             let lowerBubble = cfg.agents[i].statusBubble.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if lowerBubble.isEmpty || stalePrefixes.contains(where: { lowerBubble.contains($0) }) {
-                cfg.agents[i].statusBubble = "Masasında · Hazır"
+                cfg.agents[i].statusBubble = "Hazır"
                 didNormalize = true
             }
 
-            if let cp = configuredProv {
-                let currentP = cfg.providers.first(where: { $0.id == cfg.agents[i].providerId })
-                if currentP?.isConfigured != true {
+            let currentP = cfg.providers.first(where: { $0.id == cfg.agents[i].providerId })
+            let canAutoRepair = cfg.agents[i].modelSelectionMode != .locked || currentP == nil
+            if canAutoRepair, let cp = configuredProv {
+                if currentP == nil || (cfg.agents[i].modelSelectionMode == .auto && currentP?.isConfigured != true) {
                     cfg.agents[i].providerId = cp.id
                     didNormalize = true
                 }
@@ -162,13 +203,13 @@ final class ConfigStore {
                 $0.isConfigured && !currentModel.isEmpty && currentModel != "auto" && SwarmsRuntimeService.providerSupportsModel($0, modelId: currentModel)
             } ?? false
 
-            if !primarySupported {
+            if canAutoRepair && !primarySupported {
                 if !currentModel.isEmpty,
                    currentModel != "auto",
                    let owningProv = cfg.providers.first(where: { $0.isConfigured && SwarmsRuntimeService.providerSupportsModel($0, modelId: currentModel) }) {
                     cfg.agents[i].providerId = owningProv.id
                     didNormalize = true
-                } else {
+                } else if currentProv == nil || cfg.agents[i].modelSelectionMode == .auto || currentModel.isEmpty || currentModel == "auto" {
                     let decision = ModelRouter.selectModelForHire(
                         name: cfg.agents[i].name,
                         title: cfg.agents[i].title,
@@ -249,9 +290,16 @@ final class ConfigStore {
 
         for i in cfg.agents.indices {
             cfg.agents[i].currentPosition = cfg.agents[i].deskPosition
+            if cfg.agents[i].messages.count > 30
+                || cfg.agents[i].messages.contains(where: { m in
+                    m.toolCalls.count > 16 || m.toolCalls.contains { $0.output.count > 1200 || $0.argument.count > 600 }
+                }) {
+                didNormalize = true
+            }
         }
 
         if didNormalize {
+            cfg = trimForPersistence(cfg)
             writeConfigAtomically(cfg)
         }
         return cfg
@@ -346,17 +394,24 @@ final class ConfigStore {
         }
     }
 
-    private func trimForPersistence(_ config: AppConfig) -> AppConfig {
+    func trimForPersistence(_ config: AppConfig) -> AppConfig {
         var copy = config
         for i in copy.agents.indices {
-            if copy.agents[i].messages.count > 50 {
-                copy.agents[i].messages = Array(copy.agents[i].messages.suffix(50))
+            if copy.agents[i].messages.count > 30 {
+                copy.agents[i].messages = Array(copy.agents[i].messages.suffix(30))
             }
             for mi in copy.agents[i].messages.indices {
+                if copy.agents[i].messages[mi].toolCalls.count > 16 {
+                    copy.agents[i].messages[mi].toolCalls = Array(copy.agents[i].messages[mi].toolCalls.suffix(16))
+                }
                 for ti in copy.agents[i].messages[mi].toolCalls.indices {
+                    let arg = copy.agents[i].messages[mi].toolCalls[ti].argument
+                    if arg.count > 600 {
+                        copy.agents[i].messages[mi].toolCalls[ti].argument = String(arg.prefix(600)) + "..."
+                    }
                     let out = copy.agents[i].messages[mi].toolCalls[ti].output
-                    if out.count > 4000 {
-                        copy.agents[i].messages[mi].toolCalls[ti].output = String(out.prefix(4000)) + "\n... [kısaltıldı]"
+                    if out.count > 1200 {
+                        copy.agents[i].messages[mi].toolCalls[ti].output = String(out.prefix(1200)) + "\n... [kısaltıldı]"
                     }
                 }
             }
@@ -425,9 +480,24 @@ final class OfficeEngine: ObservableObject {
     @Published var cronJobs: [OfficeCronJob] = []
     @Published var telegramChatId: String = ""
     @Published var telegramNotifyEnabled: Bool = false
-    @Published var useIllustratedFloorBackdrop: Bool = true
+    @Published var useIllustratedFloorBackdrop: Bool = false
+    @Published var budgetPolicy: BudgetPolicy = BudgetPolicy()
+    @Published var enableZDR: Bool = false
+    @Published var evrenMaxConcurrency: Int = 4
+    @Published var budgetWarningMessage: String = ""
     @Published var trackedRequests: [TrackedPipelineRequest] = []
     @Published var flyingPackets: [FlyingTaskPacket] = []
+    @Published var activeSprintSession: AutonomousSprintSession? = nil
+    @Published var artifacts: [GeneratedArtifact] = []
+    @Published var selectedArtifactId: UUID? = nil
+    @Published var cognitiveMode: CognitiveReasoningMode = .adaptive
+    @Published var lastCognitiveSummary: CognitiveExecutionSummary? = nil
+    let blackboard = OfficeBlackboard()
+    let fileLocks = FileLockRegistry()
+
+    private let memoryIndexOverride: MemoryIndexService?
+    var memoryService: MemoryIndexService { memoryIndexOverride ?? .shared }
+    var shouldPersistMemory: Bool { persistConfig || memoryIndexOverride != nil }
     @Published var agentCostTelemetry: [AgentCostTelemetry] = []
     @Published var openClawGatewaySnap: OpenClawGatewayService.GatewaySnapshot = .init()
     @Published var openClawSessions: [OpenClawSessionSummary] = []
@@ -439,10 +509,10 @@ final class OfficeEngine: ObservableObject {
 
     private var ambientTimer: Timer?
     var cronTimer: Timer?
-    private var activeTasks: [UUID: Task<Void, Never>] = [:]
-    private var activeTaskTokens: [UUID: UUID] = [:]
-    private var pipelineTask: Task<Void, Never>? = nil
-    private var pipelineToken: UUID? = nil
+    var activeTasks: [UUID: Task<Void, Never>] = [:]
+    var activeTaskTokens: [UUID: UUID] = [:]
+    var pipelineTask: Task<Void, Never>? = nil
+    var pipelineToken: UUID? = nil
     var providerCooldowns: [UUID: Date] = [:]
     private var providerConsecutiveErrors: [UUID: Int] = [:]
     @Published var walkingAgentIds: Set<UUID> = []
@@ -452,8 +522,8 @@ final class OfficeEngine: ObservableObject {
     private var ambientStepIndex: Int = 0
     private var graphifyIndexingPaths: Set<String> = []
     private var lastGraphifyIndexedAt: [String: Date] = [:]
-    @Published private(set) var modelMetrics: [ModelRouteKey: ModelRuntimeMetrics] = [:]
-    @Published private(set) var compactionEventCount: Int = 0
+    @Published var modelMetrics: [ModelRouteKey: ModelRuntimeMetrics] = [:]
+    @Published var compactionEventCount: Int = 0
     @Published var isSelfRebuilding: Bool = false
     var deferredCronLogTimes: [UUID: Date] = [:]
     var lastOpenClawSessionScanAt: Date? = nil
@@ -493,9 +563,19 @@ final class OfficeEngine: ObservableObject {
         customWorkspacePath: String? = nil,
         customOpenClawHome: String? = nil,
         customProviders: [APIProviderConfig]? = nil,
-        customAgents: [OfficeAgent]? = nil
+        customAgents: [OfficeAgent]? = nil,
+        memoryIndex: MemoryIndexService? = nil
     ) {
         self.persistConfig = persistConfig
+        if let memoryIndex {
+            self.memoryIndexOverride = memoryIndex
+        } else if !persistConfig {
+            let isoMemURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("CrimsOfficeTestMem-\(UUID().uuidString).sqlite")
+            self.memoryIndexOverride = MemoryIndexService(databaseURL: isoMemURL)
+        } else {
+            self.memoryIndexOverride = nil
+        }
         let cfg = persistConfig ? ConfigStore.shared.load() : AppConfig.makeDefault()
         self.providers = customProviders ?? cfg.providers
         self.agents = customAgents ?? cfg.agents
@@ -525,6 +605,15 @@ final class OfficeEngine: ObservableObject {
         self.telegramChatId = cfg.telegramChatId
         self.telegramNotifyEnabled = cfg.telegramNotifyEnabled
         self.useIllustratedFloorBackdrop = cfg.useIllustratedFloorBackdrop
+        self.budgetPolicy = cfg.budgetPolicy
+        self.enableZDR = cfg.enableZDR
+        self.evrenMaxConcurrency = cfg.evrenMaxConcurrency
+        var loadedSprint = cfg.activeSprintSession
+        if loadedSprint?.status == .running {
+            loadedSprint?.status = .paused
+            loadedSprint?.lastUpdate = Date()
+        }
+        self.activeSprintSession = loadedSprint
         self.browser.allowLocalNetwork = cfg.allowBrowserLocalNetwork
         if !cfg.browserHomeURL.isEmpty {
             self.browser.currentURLString = cfg.browserHomeURL
@@ -533,13 +622,13 @@ final class OfficeEngine: ObservableObject {
             if self.agents[i].status.isBusy || self.agents[i].status == .chatting {
                 self.agents[i].status = .idle
                 if self.agents[i].currentZone == .desk {
-                    self.agents[i].statusBubble = "Masasında · Hazır"
+                    self.agents[i].statusBubble = "Hazır"
                 }
             }
         }
         self.selectedAgentId = self.agents.first?.id
 
-        // Auto-link/migrate agents assigned to removed/disabled/unconfigured providers or non-chat models onto healthy active providers
+        // Auto-link/migrate ONLY when agent is missing its provider or in `.auto` / non-chat failure mode; preserve explicit user locks.
         let hasHealthyProvider = self.providers.contains { $0.isEnabled && $0.isConfigured }
         if hasHealthyProvider {
             var didReassign = false
@@ -549,8 +638,15 @@ final class OfficeEngine: ObservableObject {
                 let modelNonChat = !existingModel.isEmpty
                     && existingModel.lowercased() != "auto"
                     && !ModelRouter.isChatCapableModel(existingModel)
-                let needsMigration = currentP == nil || !currentP!.isEnabled || !currentP!.isConfigured || modelNonChat
-                if needsMigration {
+                let providerUnavailable = currentP == nil || !currentP!.isEnabled || !currentP!.isConfigured
+                let shouldRepair = (self.agents[idx].modelSelectionMode != .locked || currentP == nil)
+                    && (providerUnavailable || modelNonChat)
+                    && Self.canMutateAgentModel(
+                        agent: self.agents[idx],
+                        trigger: .initialConfigRepair,
+                        consecutiveFailures: providerUnavailable ? 2 : 0
+                    )
+                if shouldRepair {
                     let modelSupportedOnActive = !existingModel.isEmpty
                         && existingModel.lowercased() != "auto"
                         && ModelRouter.isChatCapableModel(existingModel)
@@ -586,6 +682,10 @@ final class OfficeEngine: ObservableObject {
         }
         log(.info, source: "Sistem", "Crims Office (Canlı Ekip · OpenClaw · Swarms) başlatıldı.")
         if persistConfig {
+            let reapedOrphans = ProcessSupervisor.shared.reapStaleProcessesOnStartup()
+            if reapedOrphans > 0 {
+                log(.warning, source: "ProcessSupervisor", "\(reapedOrphans) sahipsiz alt süreç temizlendi.")
+            }
             startAmbientLoop()
             startCronSchedulerLoop()
             checkProvidersHealth()
@@ -594,6 +694,7 @@ final class OfficeEngine: ObservableObject {
                 await refreshCLITools()
                 await scheduleGraphifyAutoIndexIfNeeded(for: self.workspacePath, incremental: false)
                 await ensureSwarmsRuntimeReady()
+                _ = await MemoryIndexService.ensureRetrievalSidecarRunning(workspacePath: self.workspacePath)
                 await refreshOpenClawEcosystem()
                 await runSecurityAudit()
             }
@@ -611,7 +712,7 @@ final class OfficeEngine: ObservableObject {
     func saveConfig() {
         guard persistConfig else { return }
         ConfigStore.shared.save(AppConfig(
-            schemaVersion: 3,
+            schemaVersion: 4,
             providers: providers,
             agents: agents,
             workspacePath: workspacePath,
@@ -640,8 +741,23 @@ final class OfficeEngine: ObservableObject {
             cronJobs: cronJobs,
             telegramChatId: telegramChatId,
             telegramNotifyEnabled: telegramNotifyEnabled,
-            useIllustratedFloorBackdrop: useIllustratedFloorBackdrop
+            useIllustratedFloorBackdrop: useIllustratedFloorBackdrop,
+            activeSprintSession: activeSprintSession,
+            budgetPolicy: budgetPolicy,
+            enableZDR: enableZDR,
+            evrenMaxConcurrency: evrenMaxConcurrency
         ))
+    }
+
+    func knownSecretLiterals() -> [String] {
+        var secrets = providers.map { $0.apiKey.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        for (k, v) in ProcessInfo.processInfo.environment {
+            let lk = k.lowercased()
+            if (lk.contains("key") || lk.contains("token") || lk.contains("secret")) && v.count >= 12 {
+                secrets.append(v)
+            }
+        }
+        return Array(Set(secrets))
     }
 
     func addRoleTemplate(_ template: AgentRoleTemplate) {
@@ -866,17 +982,23 @@ final class OfficeEngine: ObservableObject {
         isSelfRebuilding = true
         defer { isSelfRebuilding = false }
         log(.info, source: "Öz-Gelişim", "Crims Office kendini derliyor ve yeniden başlatıyor: \(reason)")
+        saveConfig()
+        ConfigStore.shared.flush()
         let res = await PowerShellTools.performSelfRebuild(workspacePath: workspacePath, timeoutSeconds: 240)
         if res.0 {
             log(.success, source: "Öz-Gelişim", res.1)
         } else {
             log(.error, source: "Öz-Gelişim", String(res.1.prefix(300)))
         }
+        saveConfig()
+        ConfigStore.shared.flush()
         return res
     }
 
     func restartApp(reason: String = "") {
         log(.info, source: "Sistem", "Uygulama yeniden başlatılıyor... \(reason)")
+        saveConfig()
+        ConfigStore.shared.flush()
         PowerShellTools.triggerAppRelaunch()
     }
 
@@ -894,10 +1016,16 @@ final class OfficeEngine: ObservableObject {
         guard !key.isEmpty else { return (false, "API anahtarı boş.") }
 
         let targetKind: ProviderKind
-        if key.hasPrefix("evren_llm_") || key.lowercased().hasPrefix("evren_") {
+        if key.hasPrefix("sk-ant-") {
+            targetKind = .claude
+        } else if key.hasPrefix("AIza") {
+            targetKind = .gemini
+        } else if key.hasPrefix("evren_llm_") || key.lowercased().hasPrefix("evren_") {
             targetKind = .evren
         } else if key.hasPrefix("sk-or-") {
             targetKind = .openRouter
+        } else if key.hasPrefix("sk-proj-") || key.hasPrefix("sk-") {
+            targetKind = .openai
         } else if key.hasPrefix("gsk_") {
             targetKind = .groq
         } else if key.hasPrefix("nvapi-") {
@@ -910,17 +1038,10 @@ final class OfficeEngine: ObservableObject {
         if let idx = providers.firstIndex(where: { $0.kind == targetKind }) {
             providers[idx].apiKey = key
             providers[idx].isEnabled = true
+            providers[idx].capabilities = ProviderCapabilities.defaults(for: targetKind, baseURL: providers[idx].normalizedBaseURL)
             targetId = providers[idx].id
         } else {
-            let newProv: APIProviderConfig
-            switch targetKind {
-            case .groq:
-                newProv = APIProviderConfig(name: "Groq", kind: .groq, baseURL: "https://api.groq.com/openai/v1", apiKey: key, authStyle: .bearer, models: ["llama-3.3-70b-versatile"], defaultModel: "llama-3.3-70b-versatile")
-            case .nvidia:
-                newProv = APIProviderConfig(name: "NVIDIA NIM", kind: .nvidia, baseURL: "https://integrate.api.nvidia.com/v1", apiKey: key, authStyle: .bearer, models: ["meta/llama-3.3-70b-instruct"], defaultModel: "meta/llama-3.3-70b-instruct")
-            default:
-                newProv = APIProviderConfig(name: targetKind.displayName, kind: targetKind, baseURL: "https://api.kilo.ai/api/gateway", apiKey: key, authStyle: .bearer, models: ["kilo/auto"], defaultModel: "kilo/auto")
-            }
+            let newProv = APIProviderConfig.presetProvider(for: targetKind, apiKey: key)
             providers.append(newProv)
             targetId = newProv.id
         }
@@ -956,18 +1077,18 @@ final class OfficeEngine: ObservableObject {
 
     static func classifyFloorZone(for point: Point2D, deskPosition: Point2D) -> (zone: OfficeZone, bubble: String) {
         if hypot(point.x - deskPosition.x, point.y - deskPosition.y) < 0.09 {
-            return (.desk, "🚶‍♀️ Masasına dönüyor")
+            return (.desk, "Podunda bekliyor")
         }
         if point.x < 0.36 && point.y > 0.66 {
-            return (.coffeeLounge, "☕️ Kahve köşesine yürüyor")
+            return (.coffeeLounge, "Senkronizasyon merkezine geçiyor")
         }
         if point.x > 0.64 && point.y > 0.66 {
-            return (.serverRack, "🖥️ Mac Studio Hub'a gidiyor")
+            return (.serverRack, "Bellek & İndeks Havuzuna geçiyor")
         }
         if point.x > 0.34 && point.x < 0.66 && point.y > 0.36 && point.y < 0.64 {
-            return (.meetingRoom, "✨ Toplantı odasına geçiyor")
+            return (.meetingRoom, "Konsensüs odasına geçiyor")
         }
-        return (.visitingPeer, "🚶‍♀️ Stüdyoda yürüyor")
+        return (.visitingPeer, "Ağ içinde geçiş yapıyor")
     }
 
     func resolveNonOverlappingTarget(_ raw: Point2D, for agentId: UUID) -> Point2D {
@@ -1071,7 +1192,7 @@ final class OfficeEngine: ObservableObject {
                   !self.agents[arrivedIdx].status.isBusy else { return }
             if self.agents[arrivedIdx].currentZone == .desk {
                 self.agents[arrivedIdx].status = .idle
-                self.agents[arrivedIdx].statusBubble = "Masasında · Hazır"
+                self.agents[arrivedIdx].statusBubble = "Hazır"
             } else if self.agents[arrivedIdx].status == .chatting {
                 let quietToken = UUID()
                 self.walkTokens[agentId] = quietToken
@@ -1087,14 +1208,14 @@ final class OfficeEngine: ObservableObject {
     }
 
     private static let ambientDialoguePairs: [(String, String)] = [
-        ("Yeni görev var mı?", "Masada hazırım, gönder gelsin 🚀"),
-        ("Ekip senkronu nasıl gidiyor?", "Her şey yolunda, akış pürüzsüz ✨"),
-        ("Yeni bir fikrim var 💡", "Süper, hemen masada bakalım!"),
-        ("Kahve molası verelim mi?", "Olur, 2 dakika nefes alalım ☕️"),
-        ("API yanıt süreleri nasıl?", "Gayet hızlı, gecikme düşük ⚡️"),
-        ("Son durumu kontrol ettin mi?", "Evet, her şey temiz ve hazır ✅"),
-        ("Araştırma notları hazır mı?", "Toparladım, özetini paylaşıyorum 📊"),
-        ("Sıradaki göreve hazır mısın?", "Her zaman hazırım, başlayalım 🎯")
+        ("Yeni görev veya kuyruk var mı?", "Compute pod hazır, bekliyorum"),
+        ("Ekip senkronu güncel mi?", "Tüm düğümler senkronize"),
+        ("Mimari bağlamı tarıyorum", "Özet paylaşıma hazır"),
+        ("Bellek indeksi doğrulansın mı?", "SQLite FTS5 + vektör indeks güncel"),
+        ("API gecikmeleri dengede mi?", "Sağlık kontrolü nominal"),
+        ("Son derleme kapısı nasıl?", "Test ve build sinyalleri temiz"),
+        ("Grafik ve bulgular hazır mı?", "Artefakt katmanına işlendi"),
+        ("Sonraki aşamaya hazır mısın?", "Hazır, görev dağıtımı aktif")
     ]
 
     func tickAmbientOffice(forceStroll: Bool = false) {
@@ -1102,7 +1223,6 @@ final class OfficeEngine: ObservableObject {
         let idleAgents = agents.filter { ($0.status == .idle || $0.status == .chatting) && !walkingAgentIds.contains($0.id) }
         guard !idleAgents.isEmpty else { return }
 
-        // Masasından uzaklaşanlardan birini arada yumuşak adımlarla masasına geri yürüt
         if !forceStroll,
            let awayAgent = idleAgents.first(where: { $0.currentZone != .desk }),
            Int.random(in: 0..<3) == 0 {
@@ -1111,12 +1231,11 @@ final class OfficeEngine: ObservableObject {
                 to: awayAgent.deskPosition,
                 zone: .desk,
                 status: .idle,
-                bubble: "🚶‍♀️ Masasına dönüyor"
+                bubble: "Hazır"
             )
-            // Masadaki başka bir kızı aynı anda stüdyo turuna çıkar ki ofis hep canlı kalsın
         }
 
-        // Aynı anda en fazla 3 çalışan stüdyo içinde dolaşsın (ofis hep canlı kalsın)
+        // Aynı anda en fazla 3 ajan bölgeler arasında senkronize geçiş yapsın
         let activeStrollers = agents.filter { $0.currentZone != .desk && ($0.status == .idle || $0.status == .chatting || walkingAgentIds.contains($0.id)) }.count
         guard activeStrollers < 3 else { return }
 
@@ -1134,15 +1253,23 @@ final class OfficeEngine: ObservableObject {
         }
 
         let scenicSpots: [(Point2D, OfficeZone, String)] = [
-            (Point2D(x: 0.28, y: 0.76), .coffeeLounge, "☕️ Kahve molası"),
-            (Point2D(x: 0.39, y: 0.17), .coffeeLounge, "🌊 Sahil terası"),
-            (Point2D(x: 0.74, y: 0.75), .serverRack, "🖥️ Mac Hub kontrolü"),
-            (Point2D(x: 0.59, y: 0.51), .meetingRoom, "✨ Stüdyo senkronu"),
-            (Point2D(x: 0.62, y: 0.17), .coffeeLounge, "🌴 Balkon havası"),
-            (Point2D(x: 0.41, y: 0.49), .meetingRoom, "📝 Toplantı notu")
+            (Point2D(x: 0.24, y: 0.78), .coffeeLounge, "🧠 Bellek havuzu"),
+            (Point2D(x: 0.76, y: 0.78), .serverRack, "🖥️ Runtime Hub"),
+            (Point2D(x: 0.59, y: 0.51), .meetingRoom, "🕸️ Mesh senkronu"),
+            (Point2D(x: 0.41, y: 0.49), .meetingRoom, "📡 Bağlam paylaşımı"),
+            (Point2D(x: 0.28, y: 0.72), .coffeeLounge, "⚡ Önbellek indeksi"),
+            (Point2D(x: 0.72, y: 0.72), .serverRack, "🛡️ Telemetry tarama")
         ]
         let pick = scenicSpots[ambientStepIndex % scenicSpots.count]
         moveAgent(chosen.id, to: pick.0, zone: pick.1, status: .chatting, bubble: pick.2)
+    }
+
+    /// Computes a collision-free visiting coordinate next to `peerDesk` so peer nameplates never stack under top-row pods like Atlas.
+    static func ambientVisitSpot(forPeerDesk peerDesk: Point2D) -> Point2D {
+        let offsetX = peerDesk.x >= 0.5 ? -0.115 : 0.115
+        let clampedX = min(0.86, max(0.14, peerDesk.x + offsetX))
+        let safeY = peerDesk.y < 0.26 ? 0.27 : min(0.80, max(0.22, peerDesk.y + 0.035))
+        return Point2D(x: clampedX, y: safeY)
     }
 
     /// İki ajanı sohbet/toplantı sırasında birbirine doğru döndürür
@@ -1158,11 +1285,7 @@ final class OfficeEngine: ObservableObject {
 
     private func triggerAmbientPeerDialogue(from chosen: OfficeAgent, to peer: OfficeAgent) {
         let pair = Self.ambientDialoguePairs[ambientStepIndex % Self.ambientDialoguePairs.count]
-        let offsetX = peer.deskPosition.x > 0.5 ? -0.075 : 0.075
-        let spot = Point2D(
-            x: min(0.86, max(0.14, peer.deskPosition.x + offsetX)),
-            y: min(0.82, max(0.18, peer.deskPosition.y + 0.025))
-        )
+        let spot = Self.ambientVisitSpot(forPeerDesk: peer.deskPosition)
         moveAgent(chosen.id, to: spot, zone: .visitingPeer, status: .chatting, bubble: "💬 \(pair.0)")
         showBeam(from: chosen.id, to: peer.id, label: "💬 Sohbet", accentHex: chosen.accentHex, duration: 4.5)
         recordDialogue(from: chosen, toName: peer.name, content: pair.0, kind: .social, zeroToken: true)
@@ -1189,14 +1312,14 @@ final class OfficeEngine: ObservableObject {
             guard let restoreIdx = self.agents.firstIndex(where: { $0.id == peerId }),
                   self.agents[restoreIdx].status == .chatting else { return }
             self.agents[restoreIdx].status = .idle
-            self.agents[restoreIdx].statusBubble = "Masasında · Hazır"
+            self.agents[restoreIdx].statusBubble = "Hazır"
         }
     }
 
     func recallAllAgentsToDesks() {
         for agent in agents {
             let statusOverride: AgentStatus? = agent.status.isBusy ? nil : .idle
-            let bubbleOverride: String? = agent.status.isBusy ? nil : "🚶‍♀️ Masasına dönüyor"
+            let bubbleOverride: String? = agent.status.isBusy ? nil : "Hazır"
             moveAgent(
                 agent.id,
                 to: agent.deskPosition,
@@ -1219,16 +1342,18 @@ final class OfficeEngine: ObservableObject {
         }
     }
 
-    func addCustomProvider(name: String, baseURL: String, apiKey: String, authStyle: AuthHeaderStyle, defaultModel: String) {
+    func addCustomProvider(name: String, baseURL: String, apiKey: String, authStyle: AuthHeaderStyle, defaultModel: String, kind: ProviderKind = .custom) {
+        let preset = APIProviderConfig.presetProvider(for: kind, apiKey: apiKey)
         let m = defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModels = m.isEmpty ? preset.models : ([m] + preset.models.filter { $0 != m })
         let prov = APIProviderConfig(
-            name: name.isEmpty ? "Özel API" : name,
-            kind: .custom,
-            baseURL: baseURL,
+            name: name.isEmpty ? preset.name : name,
+            kind: kind,
+            baseURL: baseURL.isEmpty ? preset.baseURL : baseURL,
             apiKey: apiKey,
             authStyle: authStyle,
-            models: [m.isEmpty ? "gpt-4o-mini" : m],
-            defaultModel: m.isEmpty ? "gpt-4o-mini" : m
+            models: resolvedModels.isEmpty ? ["gpt-5.4-mini"] : resolvedModels,
+            defaultModel: m.isEmpty ? preset.defaultModel : m
         )
         providers.append(prov)
         saveConfig()
@@ -1278,10 +1403,26 @@ final class OfficeEngine: ObservableObject {
                 messages: [ChatMessage(role: "user", content: "Sadece 'Aktif' yaz.")],
                 temperature: 0.1, stream: false, allowLocalEdits: false, onDelta: { _ in }
             )
+            recordModelSuccess(providerId: prov.id, modelId: res.resolvedModel, latencyMs: res.latencyMs)
+            providerStatuses[prov.id] = ProviderHealthStatus(
+                providerId: prov.id,
+                isOnline: true,
+                latencyMs: res.latencyMs,
+                lastChecked: Date(),
+                statusMessage: "Aktif (\(res.resolvedModel))"
+            )
             let msg = "Bağlandı (\(res.resolvedModel) · \(res.latencyMs) ms)"
             log(.success, source: prov.name, msg)
             return (true, msg)
         } catch {
+            recordModelFailure(provider: prov, modelId: model, error: error)
+            providerStatuses[prov.id] = ProviderHealthStatus(
+                providerId: prov.id,
+                isOnline: false,
+                latencyMs: 0,
+                lastChecked: Date(),
+                statusMessage: String(error.localizedDescription.prefix(64))
+            )
             log(.error, source: prov.name, error.localizedDescription)
             return (false, error.localizedDescription)
         }
@@ -1393,6 +1534,16 @@ final class OfficeEngine: ObservableObject {
         return Point2D(x: 0.18 + Double(c % 3) * 0.32, y: 0.20 + Double((c / 3) % 3) * 0.28)
     }
 
+    private func evalCalibrationsMap() -> [String: EvalCalibrationRecord] {
+        let rows = memoryService.fetchCalibrationRecords(limit: 200, workspacePath: workspacePath)
+        var out: [String: EvalCalibrationRecord] = [:]
+        out.reserveCapacity(rows.count)
+        for r in rows {
+            out["\(r.providerKind.lowercased())|\(r.modelId.lowercased())|\(r.roleSpecialty)"] = r
+        }
+        return out
+    }
+
     func recommendedHireRoute(
         name: String,
         title: String,
@@ -1408,7 +1559,8 @@ final class OfficeEngine: ObservableObject {
             existingAgents: agents,
             providerStatuses: providerStatuses,
             providerCooldowns: providerCooldowns,
-            modelMetrics: modelMetrics
+            modelMetrics: modelMetrics,
+            evalCalibrations: evalCalibrationsMap()
         )
     }
 
@@ -1466,6 +1618,7 @@ final class OfficeEngine: ObservableObject {
             providerCooldowns: providerCooldowns,
             modelMetrics: modelMetrics,
             limit: limit,
+            evalCalibrations: evalCalibrationsMap(),
             now: now
         )
         if modelSuggestionCache.count > 48 {
@@ -1517,7 +1670,7 @@ final class OfficeEngine: ObservableObject {
 
         let resolvedAvatar = (avatarAsset?.isEmpty == false)
             ? avatarAsset!
-            : OfficeAvatarPreset.defaultAsset(forIndex: agents.count)
+            : OfficeAvatarPreset.recommendedAsset(forName: cleanName, title: resolvedTitle, fallbackIndex: agents.count)
 
         let newAgent = OfficeAgent(
             name: cleanName,
@@ -1606,7 +1759,7 @@ final class OfficeEngine: ObservableObject {
         let fallbacks = decision.fallbackModelIds.filter { $0.caseInsensitiveCompare(finalModelId) != .orderedSame }
         let resolvedAvatar = (avatarAsset?.isEmpty == false)
             ? avatarAsset!
-            : OfficeAvatarPreset.defaultAsset(forIndex: agents.count)
+            : OfficeAvatarPreset.recommendedAsset(forName: cleanName, title: title, fallbackIndex: agents.count)
         let a = OfficeAgent(
             name: cleanName, title: title.isEmpty ? "Uzman Ajan" : title,
             emoji: emoji.isEmpty ? "🤖" : emoji, avatarAsset: resolvedAvatar, symbolName: "sparkles",
@@ -1628,7 +1781,7 @@ final class OfficeEngine: ObservableObject {
         activeWalkMotions.removeValue(forKey: id)
     }
 
-    private func cleanupRemovedAgentUI(id: UUID) {
+    func cleanupRemovedAgentUI(id: UUID) {
         clearWalkState(for: id)
         agentFacingLeft.removeValue(forKey: id)
         activeBeams.removeAll { $0.fromAgentId == id || $0.toAgentId == id }
@@ -1636,7 +1789,7 @@ final class OfficeEngine: ObservableObject {
         searchedTopicsByAgent.removeValue(forKey: id)
     }
 
-    private func appendFileEditRecord(_ record: FileEditRecord) {
+    func appendFileEditRecord(_ record: FileEditRecord) {
         fileEdits.insert(record, at: 0)
         if fileEdits.count > 200 {
             fileEdits.removeLast(fileEdits.count - 200)
@@ -1683,7 +1836,7 @@ final class OfficeEngine: ObservableObject {
         }
     }
 
-    private func cancelIndividualTask(for id: UUID) {
+    func cancelIndividualTask(for id: UUID) {
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
         activeTaskTokens.removeValue(forKey: id)
@@ -1721,23 +1874,171 @@ final class OfficeEngine: ObservableObject {
         return res
     }
 
+    func rollbackEditGroup(groupId: UUID) -> (Bool, String) {
+        let targetIds = fileEdits.filter { $0.editGroupId == groupId && !$0.rolledBack }.map(\.id)
+        guard !targetIds.isEmpty else {
+            return (false, "Geri alınacak aktif grup değişikliği bulunamadı.")
+        }
+        var reverted = 0
+        var errors: [String] = []
+        for id in targetIds {
+            let res = rollbackEdit(id: id)
+            if res.0 {
+                reverted += 1
+            } else {
+                errors.append(res.1)
+            }
+        }
+        if errors.isEmpty {
+            return (true, "Turdaki \(reverted) dosya değişikliği topluca geri alındı.")
+        }
+        return (reverted > 0, "\(reverted)/\(targetIds.count) dosya geri alındı; hatalar: \(errors.joined(separator: "; "))")
+    }
+
+    func knownSecretsForRedaction() -> [String] {
+        var secrets: [String] = []
+        for p in providers where p.apiKey.count >= 6 { secrets.append(p.apiKey) }
+        for c in connectors where c.apiKey.count >= 6 { secrets.append(c.apiKey) }
+        return secrets
+    }
+
+    @discardableResult
+    func registerArtifacts(from markdown: String, agentName: String, messageId: UUID? = nil) -> [GeneratedArtifact] {
+        let extracted = ArtifactStudioService.extractArtifacts(from: markdown, agentName: agentName, messageId: messageId)
+        guard !extracted.isEmpty else { return [] }
+        var added: [GeneratedArtifact] = []
+        for art in extracted {
+            if let existing = artifacts.first(where: { $0.kind == art.kind && $0.sourceCode == art.sourceCode }) {
+                added.append(existing)
+                continue
+            }
+            artifacts.insert(art, at: 0)
+            added.append(art)
+        }
+        if artifacts.count > 40 {
+            artifacts.removeLast(artifacts.count - 40)
+        }
+        if let first = added.first {
+            selectedArtifactId = first.id
+        }
+        return added
+    }
+
+    func captureBrowserSnapshotAsArtifact() async {
+        let snapRes = await browser.agentSnapshot(filter: "", agentName: "Kullanıcı")
+        let shotRes = await browser.agentScreenshot(label: "artifact", workspacePath: workspacePath, agentName: "Kullanıcı")
+        let pageTitle = browser.pageTitle.isEmpty ? "Browser Anlık Görüntü" : browser.pageTitle
+        let urlStr = browser.currentURLString
+        var imgHTML = ""
+        if shotRes.succeeded, !browser.lastScreenshotPath.isEmpty,
+           let imgData = try? Data(contentsOf: URL(fileURLWithPath: browser.lastScreenshotPath)) {
+            let b64 = imgData.base64EncodedString()
+            imgHTML = "<img src=\"data:image/png;base64,\(b64)\" alt=\"Snapshot\" style=\"max-width:100%;border-radius:10px;border:1px solid rgba(148,163,184,0.25);margin-bottom:14px;\" />"
+        }
+        let escapedURL = urlStr.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let escapedSnap = snapRes.output.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let html = """
+        <div style="font-family:-apple-system,sans-serif;">
+          <h2 style="margin:0 0 6px 0;">\(pageTitle.replacingOccurrences(of: "<", with: "&lt;"))</h2>
+          <p style="opacity:0.7;font-size:12px;margin:0 0 12px 0;">\(escapedURL)</p>
+          \(imgHTML)
+          <pre style="white-space:pre-wrap;font-size:11.5px;background:rgba(15,23,42,0.55);padding:12px;border-radius:10px;">\(escapedSnap)</pre>
+        </div>
+        """
+        let art = GeneratedArtifact(
+            title: "🌐 \(String(pageTitle.prefix(44)))",
+            kind: .html,
+            sourceCode: html,
+            agentName: "Canlı Browser",
+            metadataSummary: "Browser Snapshot · HTML + PNG"
+        )
+        artifacts.insert(art, at: 0)
+        selectedArtifactId = art.id
+        requestedSectionRawValue = "Artifact Studio"
+        log(.success, source: "Artifact Studio", "Browser görüntüsü Artifact Studio'ya aktarıldı.")
+    }
+
     // MARK: - OpenClaw Context Assembly
 
-    func assembleEffectiveSystemPrompt(for agent: OfficeAgent, providerOverride: APIProviderConfig? = nil, userPrompt: String) -> String {
-        var sections: [String] = [agent.systemPrompt]
+    func assembleEffectiveSystemPrompt(
+        for agent: OfficeAgent,
+        providerOverride: APIProviderConfig? = nil,
+        userPrompt: String,
+        includePersonalMemory: Bool = true,
+        hybridMemoryOverride: String? = nil
+    ) -> String {
         let effectiveProvider = providerOverride ?? provider(for: agent.providerId)
-
         let cleanWS = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isLightweightTurn = CognitiveOrchestrator.isLightweightConversationalPrompt(userPrompt)
+
+        // BLOK 1 (Statik — Byte-birebir sabit ön ek, prompt önbelleği için saatler boyu değişmez)
+        var staticBlocks: [String] = [agent.systemPrompt]
+        if cavemanMode != .off {
+            staticBlocks.append(cavemanMode.systemDirective)
+        }
+        if enableLocalTools {
+            let usesNativeAgy = effectiveProvider?.kind == .antigravityCLI
+            let usesNativeJSON = (effectiveProvider?.capabilities.supportsNativeTools == true) && !usesNativeAgy
+            staticBlocks.append(PowerShellTools.buildToolPromptAddendum(
+                allowWrites: allowFileWrites,
+                agentNames: [],
+                usesNativeAntigravityTools: usesNativeAgy,
+                connectorSummary: "",
+                usesNativeJSONTools: usesNativeJSON
+            ))
+        }
+        var staticPowerRules: [String] = []
+        if cavemanMode != .off { staticPowerRules.append("Caveman: \(cavemanMode.rawValue)") }
+        if enableRTKProxy { staticPowerRules.append("RTK AI: Aktif (git/swift/npm/pytest/ls/rg/go otomatik filtrelenir)") }
+        if injectGraphifyReport { staticPowerRules.append("Graphify AI: Kod grafı destekli arama öncelikli") }
+        if !staticPowerRules.isEmpty {
+            staticBlocks.append("[PROJE POWER STACK AKTİF]\n- " + staticPowerRules.joined(separator: "\n- ") + "\n- Önce `graphify_query` / `GRAPH_REPORT.md` ile grafı sorgula, shell/test komutlarını RTK ile kısa tut.")
+        }
+        if !isLightweightTurn, injectGraphifyReport, let g = graphSnapshot, !g.reportMarkdown.isEmpty {
+            staticBlocks.append("[GRAPHIFY BİLGİ GRAFI ÖZETİ]\n" + String(g.reportMarkdown.prefix(3500)))
+        }
+
+        // BLOK 2 (Oturum Sabiti — proje kökü, iş planı, blackboard, AGENTS.md, MEMORY.md)
+        var sessionBlocks: [String] = []
         if !cleanWS.isEmpty {
-            var wsLines = ["- Dizin: \(cleanWS)"]
-            if let git = gitBranchSummary {
-                wsLines.append("- Git Dalı: \(git.branch) (\(git.dirtyCount) değiştirilmiş dosya)")
-            }
+            var wsLines = [
+                "- Dizin: \(cleanWS)",
+                "- Yetkiler: Dosya Yazma \(allowFileWrites ? "AÇIK" : "KAPALI (salt-okunur)") · Otomatik Build Gate \(autoVerifyBuild ? "AÇIK" : "KAPALI")"
+            ]
             if let buildCmd = PowerShellTools.detectBuildCommand(workspacePath: cleanWS, customOverride: customBuildCommand) {
                 let testCmd = PowerShellTools.detectTestCommand(workspacePath: cleanWS, customOverride: "")
                 wsLines.append("- Algılanan Derleme/Test: `\(buildCmd)`" + (testCmd.map { " · test: `\($0)`" } ?? ""))
             }
-            wsLines.append("- Yetkiler: Dosya Yazma \(allowFileWrites ? "AÇIK" : "KAPALI (salt-okunur)") · Otomatik Build Gate \(autoVerifyBuild ? "AÇIK" : "KAPALI")")
+            if let git = gitBranchSummary {
+                wsLines.append("- Git Dalı: \(git.branch)")
+            }
+            sessionBlocks.append("[AKTİF PROJE ÇALIŞMA ALANI]\n" + wsLines.joined(separator: "\n"))
+        }
+        if !planTasks.isEmpty {
+            sessionBlocks.append(planStatusBoardSummary())
+        }
+        let blackboardSummary = blackboard.snapshotSummary()
+        if !blackboardSummary.isEmpty {
+            sessionBlocks.append("[ORTAK BLACKBOARD BELLEĞİ]\n" + blackboardSummary)
+        }
+        if injectAgentsMD && !discoveredAgentsMD.isEmpty {
+            let merged = discoveredAgentsMD.map { "### \($0.relativePath)\n\($0.content)" }.joined(separator: "\n\n")
+            sessionBlocks.append("[PROJE AGENTS.MD KURALLARI]\n" + String(merged.prefix(3200)))
+        }
+        if injectOpenClawMemory && includePersonalMemory {
+            let combined = OpenClawWorkspaceService.assembleMemoryContext(openClawHome: openClawHomePath)
+            if !combined.isEmpty {
+                sessionBlocks.append("[OPENCLAW WORKSPACE BELLEĞİ & ÖĞRENİLEN DERSLER]\n" + combined)
+            }
+        }
+
+        // BLOK 3 (Dinamik Uçucu — görev başına değişen bağlam, RAG, skill ve canlı dosya ağacı)
+        var dynamicBlocks: [String] = []
+        if !cleanWS.isEmpty {
+            var runtimeNotes: [String] = []
+            if let git = gitBranchSummary, git.dirtyCount > 0 {
+                runtimeNotes.append("- Değişiklik Durumu: \(git.dirtyCount) kirli dosya")
+            }
             if let items = try? FileManager.default.contentsOfDirectory(atPath: cleanWS) {
                 let visible = items.filter { !$0.hasPrefix(".") }.sorted().prefix(28).map { name -> String in
                     var subDir: ObjCBool = false
@@ -1746,71 +2047,47 @@ final class OfficeEngine: ObservableObject {
                     return subDir.boolValue ? "\(name)/" : name
                 }
                 if !visible.isEmpty {
-                    wsLines.append("- Kök İçerik: \(visible.joined(separator: ", "))")
+                    runtimeNotes.append("- Kök İçerik: \(visible.joined(separator: ", "))")
                 }
             }
-            sections.append("[AKTİF PROJE ÇALIŞMA ALANI]\n" + wsLines.joined(separator: "\n"))
-        }
-
-        if enableLocalTools {
-            let usesNativeAgy = effectiveProvider?.kind == .antigravityCLI
+            let peerNames = agents.filter { $0.id != agent.id }.map(\.name)
+            if !peerNames.isEmpty {
+                runtimeNotes.append("- Aktif Ekip Üyeleri: \(peerNames.joined(separator: ", "))")
+            }
             let connSummary = connectors
                 .filter { $0.isEnabled }
                 .map { "\($0.slug)(\($0.transport.rawValue), \($0.hasCredentialOrNoAuth ? "hazır" : "token bekliyor"))" }
                 .joined(separator: ", ")
-            sections.append(PowerShellTools.buildToolPromptAddendum(
-                allowWrites: allowFileWrites,
-                agentNames: agents.filter { $0.id != agent.id }.map { $0.name },
-                usesNativeAntigravityTools: usesNativeAgy,
-                connectorSummary: connSummary
-            ))
-        }
-
-        if !planTasks.isEmpty {
-            sections.append(planStatusBoardSummary())
-        }
-
-        var powerStackFlags: [String] = []
-        if cavemanMode != .off {
-            powerStackFlags.append("Caveman: \(cavemanMode.rawValue)")
-            sections.append(cavemanMode.systemDirective)
-        }
-        if enableRTKProxy {
-            powerStackFlags.append("RTK AI: Aktif (git/swift/npm/pytest/ls/rg/go otomatik filtrelenir)")
-        }
-        if injectGraphifyReport {
-            powerStackFlags.append("Graphify AI: \(graphSnapshot != nil ? "Graf Hazır" : "Otomatik İndeksleniyor")")
-        }
-        if !powerStackFlags.isEmpty {
-            sections.append("[PROJE POWER STACK AKTİF]\n- " + powerStackFlags.joined(separator: "\n- ") + "\n- Önce `graphify_query` / `GRAPH_REPORT.md` ile grafı sorgula, shell/test komutlarını RTK ile kısa tut.")
-        }
-
-        let lowerModel = agent.modelId.lowercased()
-        let isFastProfile = lowerModel.contains("-low") || lowerModel.contains("-medium") || lowerModel.contains("flash") || lowerModel.contains("lite")
-        if isFastProfile {
-            sections.append("[AKIL YÜRÜTME DİSİPLİNİ]\nAdım adım kök neden analizi yap, kanıta dayan ve kısa-net sonuca ulaş.")
-        } else {
-            sections.append("""
-            [AKIL YÜRÜTME & DÜŞÜNME TALİMATI — MAXIMUM REASONING EFFORT]
-            Her görevde ve cevapta daima EN DERİNLEMESİNE, ADIM ADIM VE MAKSİMUM ÇABAYLA DÜŞÜN (deep chain-of-thought, maximum reasoning effort).
-            Aceleci veya yüzeysel cevap verme; problemi temel bileşenlerine ayır, alternatif çözüm yollarını, olası yan etkileri ve uç durumları (edge cases) etraflıca incele, ardından en kesin ve eksiksiz çözümü üret.
-            """)
-        }
-
-        if injectOpenClawMemory {
-            let combined = OpenClawWorkspaceService.assembleMemoryContext(openClawHome: openClawHomePath)
-            if !combined.isEmpty {
-                sections.append("[OPENCLAW WORKSPACE BELLEĞİ & ÖĞRENİLEN DERSLER]\n" + combined)
+            if !connSummary.isEmpty {
+                runtimeNotes.append("- Kayıtlı Connectorlar: \(connSummary)")
+            }
+            if !runtimeNotes.isEmpty {
+                dynamicBlocks.append("[CANLI ÇALIŞMA BAĞLAMI]\n" + runtimeNotes.joined(separator: "\n"))
             }
         }
 
-        if injectAgentsMD && !discoveredAgentsMD.isEmpty {
-            let merged = discoveredAgentsMD.map { "### \($0.relativePath)\n\($0.content)" }.joined(separator: "\n\n")
-            sections.append("[PROJE AGENTS.MD KURALLARI]\n" + String(merged.prefix(3200)))
-        }
+        if !isLightweightTurn {
+            let specialty = RoleSpecialty.classify(name: agent.name, title: agent.title, prompt: agent.systemPrompt, hint: agent.modelId)
+            dynamicBlocks.append(CognitiveOrchestrator.cognitiveScaffold(
+                agentName: agent.name,
+                title: agent.title,
+                specialty: specialty,
+                modelId: agent.modelId,
+                userPrompt: userPrompt
+            ))
 
-        if injectGraphifyReport, let g = graphSnapshot, !g.reportMarkdown.isEmpty {
-            sections.append("[GRAPHIFY BİLGİ GRAFI ÖZETİ]\n" + String(g.reportMarkdown.prefix(3500)))
+            let trimmedPromptForMemory = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedPromptForMemory.isEmpty {
+                let hybridCtx = hybridMemoryOverride ?? memoryService.assembleHybridPromptContext(
+                    query: trimmedPromptForMemory,
+                    agentId: includePersonalMemory ? agent.id : UUID(uuidString: "00000000-0000-0000-0000-000000000000") ?? agent.id,
+                    workspacePath: cleanWS.isEmpty ? nil : cleanWS,
+                    maxChars: 1500
+                )
+                if !hybridCtx.isEmpty {
+                    dynamicBlocks.append("[SQLİTE HİBRİT HAFIZA & DOĞRULANMIŞ HATA REÇETELERİ]\n" + hybridCtx)
+                }
+            }
         }
 
         let activeSkills = skills.filter { $0.isEnabled }
@@ -1853,13 +2130,23 @@ final class OfficeEngine: ObservableObject {
                 .sorted { $0.priority < $1.priority }
                 .prefix(24)
                 .map(\.line)
-            sections.append("[AKTİF YETENEKLER (PROGRESSIVE DISCLOSURE)]\n" + cappedIndex.joined(separator: "\n"))
+            dynamicBlocks.append("[AKTİF YETENEKLER (PROGRESSIVE DISCLOSURE)]\n" + cappedIndex.joined(separator: "\n"))
             if !loadedBodies.isEmpty {
-                sections.append("[YÜKLENEN SKILL TALİMATLARI]\n" + loadedBodies.joined(separator: "\n\n"))
+                dynamicBlocks.append("[YÜKLENEN SKILL TALİMATLARI]\n" + loadedBodies.joined(separator: "\n\n"))
             }
         }
 
-        return sections.joined(separator: "\n\n")
+        let blok1 = staticBlocks.joined(separator: "\n\n")
+        let blok2 = sessionBlocks.joined(separator: "\n\n")
+        let blok3 = dynamicBlocks.joined(separator: "\n\n")
+        var result = blok1
+        if !blok2.isEmpty {
+            result += "\n<!-- CACHE_BOUNDARY -->\n" + blok2
+        }
+        if !blok3.isEmpty {
+            result += "\n<!-- CACHE_BOUNDARY_DYNAMIC -->\n" + blok3
+        }
+        return result
     }
 
     // MARK: - Autonomous Plan Board, Cooldown & Shared Delegation Helpers
@@ -2112,18 +2399,38 @@ final class OfficeEngine: ObservableObject {
         return markers.contains { lower.contains($0) }
     }
 
-    private func recordModelSuccess(providerId: UUID, modelId: String, latencyMs: Int) {
+    func recordModelSuccess(providerId: UUID, modelId: String, latencyMs: Int, cacheHitRate: Double = 0.0, toolValid: Bool = true, roleSpecialty: RoleSpecialty = .general) {
         let key = ModelRouteKey(providerId: providerId, modelId: modelId)
         var m = modelMetrics[key, default: ModelRuntimeMetrics()]
         m.consecutiveErrors = 0
         m.cooldownUntil = nil
         m.successCount += 1
         let ms = Double(max(1, latencyMs))
-        m.ewmaLatencyMs = m.ewmaLatencyMs == 0 ? ms : (m.ewmaLatencyMs * 0.7 + ms * 0.3)
+        m.ewmaLatencyMs = ModelRouter.computeEWMA(previous: m.ewmaLatencyMs, sample: ms)
         m.lastUsedAt = Date()
         modelMetrics[key] = m
         providerCooldowns.removeValue(forKey: providerId)
         providerConsecutiveErrors[providerId] = 0
+        if let provKind = provider(for: providerId)?.kind.rawValue {
+            memoryService.recordCalibrationObservation(
+                providerKind: provKind,
+                modelId: modelId,
+                roleSpecialty: roleSpecialty.rawValue,
+                passed: true,
+                toolValid: toolValid,
+                cacheHitRate: cacheHitRate,
+                latencyMs: ms
+            )
+        }
+        if providerStatuses[providerId]?.isOnline == false {
+            providerStatuses[providerId] = ProviderHealthStatus(
+                providerId: providerId,
+                isOnline: true,
+                latencyMs: latencyMs,
+                lastChecked: Date(),
+                statusMessage: "Aktif"
+            )
+        }
     }
 
     func recordModelFailure(provider: APIProviderConfig, modelId: String, error: Error) {
@@ -2141,18 +2448,28 @@ final class OfficeEngine: ObservableObject {
             modelCooldownSecs = min(150, Double(max(1, prevErrs + 1)) * 30.0)
         }
         markModelCooldown(providerId: provider.id, modelId: modelId, seconds: modelCooldownSecs, isRateLimit: isRateLimit)
+        memoryService.recordCalibrationObservation(
+            providerKind: provider.kind.rawValue,
+            modelId: modelId,
+            roleSpecialty: RoleSpecialty.general.rawValue,
+            passed: false,
+            toolValid: false,
+            cacheHitRate: 0.0,
+            latencyMs: 5000.0
+        )
 
         let provStreak = (providerConsecutiveErrors[provider.id] ?? 0) + 1
         providerConsecutiveErrors[provider.id] = provStreak
 
         if isAuthOrOffline {
             markProviderCooldown(provider.id, seconds: 300)
+            let isAuthCode = rawDesc.lowercased().contains("needsauth") || rawDesc.contains("401") || rawDesc.contains("403")
             providerStatuses[provider.id] = ProviderHealthStatus(
                 providerId: provider.id,
                 isOnline: false,
                 latencyMs: 0,
                 lastChecked: Date(),
-                statusMessage: String(rawDesc.prefix(64))
+                statusMessage: isAuthCode ? "Yetki Gerekli (needsAuth)" : String(rawDesc.prefix(64))
             )
         } else if provStreak >= 2 {
             // Back-to-back timeouts/stalls/5xx on the same gateway immediately yield to healthy providers
@@ -2169,240 +2486,7 @@ final class OfficeEngine: ObservableObject {
         }
     }
 
-    private func performDelegation(
-        fromAgentId agentId: UUID,
-        callerName: String,
-        targetName: String,
-        subTask: String,
-        taskIdentifier: String? = nil,
-        zone: OfficeZone,
-        handoffDepth: Int,
-        handoffChain: Set<UUID>
-    ) async -> (output: String, record: ToolCallRecord, succeeded: Bool) {
-        let nextChain = handoffChain.union([agentId])
-        guard let peer = agents.first(where: { $0.name.lowercased() == targetName.lowercased() && $0.id != agentId }),
-              let caller = agents.first(where: { $0.id == agentId }) else {
-            let err = "'\(targetName)' adlı ekip arkadaşı bulunamadı. Önce hire_agent ile işe alabilirsin."
-            return ("[Delegate Hatası]: \(err)", ToolCallRecord(name: "delegate", argument: targetName, output: err, succeeded: false), false)
-        }
-
-        if nextChain.contains(peer.id) {
-            let err = "'\(peer.name)' zaten bu ekip görev zincirinde aktif ve senden yanıt bekliyor. Döngüyü önlemek için başka uzmana devret veya elindeki çıktıyı doğrudan sun."
-            log(.warning, source: callerName, "Döngüsel devir engellendi → \(peer.name)")
-            return ("[Delegate Engellendi (\(peer.name))]: \(err)", ToolCallRecord(name: "delegate", argument: targetName, output: err, succeeded: false), false)
-        }
-
-        var matchedTaskId: UUID? = nil
-        if let tid = taskIdentifier, !tid.isEmpty {
-            if let idx = findPlanTaskIndex(matching: tid) {
-                matchedTaskId = planTasks[idx].id
-                planTasks[idx].status = .inProgress
-                planTasks[idx].assigneeName = peer.name
-                planTasks[idx].updatedAt = Date()
-            } else {
-                let newTask = OfficePlanTask(title: tid, assigneeName: peer.name, status: .inProgress)
-                planTasks.append(newTask)
-                matchedTaskId = newTask.id
-            }
-            saveConfig()
-        }
-
-        showBeam(from: agentId, to: peer.id, label: "🤝 Görev", accentHex: caller.accentHex, duration: 5.5)
-        emitFlyingPacket(from: agentId, to: peer.id, label: taskIdentifier ?? "Görev", accentHex: caller.accentHex)
-        recordDialogue(from: caller, toName: peer.name, content: subTask, kind: .handoff)
-        log(.tool, source: callerName, "Ekip görevi → \(peer.name): \(subTask.prefix(80))")
-
-        if let curIdx = agents.firstIndex(where: { $0.id == agentId }) {
-            agents[curIdx].status = .collaborating
-            agents[curIdx].statusBubble = "🤝 \(peer.name) bekleniyor..."
-        }
-
-        let childToken = UUID()
-        activeTaskTokens[peer.id] = childToken
-        let childTask = Task { @MainActor [weak self] () -> String? in
-            guard let self else { return nil }
-            return await self.executeTurn(
-                agentId: peer.id,
-                prompt: "[\(callerName) EKİP GÖREVİ]\n\(subTask)",
-                zone: zone,
-                handoffDepth: handoffDepth + 1,
-                handoffChain: nextChain,
-                turnToken: childToken
-            )
-        }
-        activeTasks[peer.id] = Task { _ = await childTask.value }
-        let peerReply = await withTaskCancellationHandler {
-            await childTask.value
-        } onCancel: {
-            childTask.cancel()
-        }
-        if activeTaskTokens[peer.id] == childToken {
-            activeTasks.removeValue(forKey: peer.id)
-            activeTaskTokens.removeValue(forKey: peer.id)
-        }
-        if Task.isCancelled {
-            return (
-                "[Delegate İptal Edildi]: Görev kullanıcı tarafından durduruldu.",
-                ToolCallRecord(name: taskIdentifier != nil ? "assign_task" : "delegate", argument: "\(peer.name): \(subTask.prefix(40))", output: "Durduruldu", succeeded: false),
-                false
-            )
-        }
-
-        if let peerReply {
-            if let curIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                agents[curIdx].status = .working
-                agents[curIdx].statusBubble = "✅ \(peer.name) yanıtladı"
-            }
-            if let tId = matchedTaskId, let tidx = planTasks.firstIndex(where: { $0.id == tId }) {
-                planTasks[tidx].status = .done
-                planTasks[tidx].note = String(peerReply.prefix(120))
-                planTasks[tidx].updatedAt = Date()
-                saveConfig()
-            }
-            showBeam(from: peer.id, to: agentId, label: "✅ İnceleme", accentHex: peer.accentHex, duration: 4.5)
-            recordDialogue(from: peer, toName: callerName, content: String(peerReply.prefix(240)), kind: .review)
-            return (
-                "[\(peer.name) İnceleme Yanıtı]:\n\(peerReply)",
-                ToolCallRecord(name: taskIdentifier != nil ? "assign_task" : "delegate", argument: "\(peer.name): \(subTask.prefix(40))", output: peerReply, succeeded: true),
-                true
-            )
-        } else {
-            if let curIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                agents[curIdx].status = .working
-                agents[curIdx].statusBubble = "⚠️ \(peer.name) yanıtlayamadı"
-            }
-            if let tId = matchedTaskId, let tidx = planTasks.firstIndex(where: { $0.id == tId }) {
-                planTasks[tidx].status = .blocked
-                planTasks[tidx].note = "\(peer.name) yanıt veremedi"
-                planTasks[tidx].updatedAt = Date()
-                saveConfig()
-            }
-            let err = "\(peer.name) görev sırasında yanıt veremedi veya görev durduruldu."
-            return (
-                "[Delegate Hatası (\(peer.name))]: \(err)",
-                ToolCallRecord(name: taskIdentifier != nil ? "assign_task" : "delegate", argument: "\(peer.name): \(subTask.prefix(40))", output: err, succeeded: false),
-                false
-            )
-        }
-    }
-
-    private func runTurnStepWithFailover(
-        agentId: UUID,
-        replyId: UUID,
-        zone: OfficeZone,
-        agentSnapshot: OfficeAgent,
-        primaryProvider: APIProviderConfig,
-        primaryModel: String,
-        userPrompt: String,
-        messages: [ChatMessage],
-        maxAttempts: Int,
-        agyConversationId: String?,
-        bannerPrefix: String,
-        reasoningStepLabel: String?,
-        preserveExistingProseWhenEmpty: Bool
-    ) async -> (response: LLMFinalResponse, provider: APIProviderConfig, usedFallback: Bool, lastError: Error?) {
-        let baseCandidates = failoverCandidates(
-            primaryProvider: primaryProvider,
-            primaryModel: primaryModel,
-            agentFallbackModelIds: agentSnapshot.fallbackModelIds,
-            preferIdleOverBusy: true
-        )
-        let limited = Array(baseCandidates.prefix(maxAttempts))
-        var activeMessages = messages
-        var overflowCompactionCount = 0
-        var lastErr: Error? = nil
-
-        for (idx, cand) in limited.enumerated() {
-            if Task.isCancelled {
-                return (LLMFinalResponse(content: "", reasoning: "", resolvedModel: cand.model, latencyMs: 0), cand.provider, idx > 0, CancellationError())
-            }
-            let currentProv = cand.provider
-            let currentModel = cand.model
-            let isSwitchedFromPrimary = (currentProv.id != primaryProvider.id || currentModel != primaryModel)
-            let isFallbackAttempt = idx > 0 || cand.isFallback || isSwitchedFromPrimary
-            let candAgyConvId = (!isSwitchedFromPrimary && currentProv.kind == .antigravityCLI) ? agyConversationId : nil
-
-            if idx > 0 || cand.isFallback {
-                let primaryBusyOrCooled = (modelMetrics[ModelRouteKey(providerId: primaryProvider.id, modelId: primaryModel)]?.inFlightCount ?? 0) > 0
-                    || isModelInCooldown(providerId: primaryProvider.id, modelId: primaryModel)
-                    || isProviderInCooldown(primaryProvider.id)
-                let verb = (idx == 0 && primaryBusyOrCooled) ? "Yoğunluk Geçişi" : "Otomatik Devralma"
-                log(.warning, source: agentSnapshot.name, "🔄 [\(verb)] \(currentProv.name) / \(currentModel) devralıyor...")
-                failoverEventCount += 1
-                lastFailoverNotice = "\(primaryProvider.name) → \(currentProv.name)"
-                withAnimation {
-                    if let ai = agents.firstIndex(where: { $0.id == agentId }) {
-                        agents[ai].statusBubble = "🔄 Devraldı: \(currentModel.components(separatedBy: "/").last ?? currentModel)"
-                    }
-                }
-                showBeam(from: agentId, to: agentId, label: "🔄 Devraldı", accentHex: "#F59E0B", duration: 3.5)
-            } else {
-                log(.info, source: agentSnapshot.name, "İstek → \(currentProv.name) / \(currentModel)")
-            }
-
-            let stepSystem = assembleEffectiveSystemPrompt(
-                for: agentSnapshot,
-                providerOverride: currentProv,
-                userPrompt: userPrompt
-            )
-
-            var overflowAttemptsForCand = 0
-            while true {
-                beginModelInFlight(providerId: currentProv.id, modelId: currentModel)
-                do {
-                    let res = try await streamTurnWithLiveUpdates(
-                        agentId: agentId,
-                        replyId: replyId,
-                        zone: zone,
-                        provider: currentProv,
-                        model: currentModel,
-                        systemPrompt: stepSystem,
-                        messages: activeMessages,
-                        temperature: agentSnapshot.temperature,
-                        agyConversationId: candAgyConvId,
-                        bannerPrefix: bannerPrefix,
-                        reasoningStepLabel: reasoningStepLabel,
-                        preserveExistingProseWhenEmpty: preserveExistingProseWhenEmpty
-                    )
-                    endModelInFlight(providerId: currentProv.id, modelId: currentModel)
-                    recordModelSuccess(providerId: currentProv.id, modelId: currentModel, latencyMs: res.latencyMs)
-                    if !isFallbackAttempt && idx == 0 {
-                        lastFailoverNotice = ""
-                    }
-                    return (res, currentProv, isFallbackAttempt, nil)
-                } catch {
-                    endModelInFlight(providerId: currentProv.id, modelId: currentModel)
-                    if Task.isCancelled {
-                        return (LLMFinalResponse(content: "", reasoning: "", resolvedModel: currentModel, latencyMs: 0), currentProv, isFallbackAttempt, error)
-                    }
-                    if ContextCompactor.isContextOverflowError(error) && overflowCompactionCount < 2 && overflowAttemptsForCand == 0 {
-                        overflowAttemptsForCand += 1
-                        overflowCompactionCount += 1
-                        let budget = overflowCompactionCount == 1 ? 12_000 : 5_500
-                        let keepCount = overflowCompactionCount == 1 ? 4 : 2
-                        let compacted = ContextCompactor.compactHistory(activeMessages, charBudget: budget, keepRecentCount: keepCount, force: true)
-                        if compacted.didCompact && !compacted.messages.isEmpty {
-                            activeMessages = compacted.messages
-                            compactionEventCount += 1
-                            log(.warning, source: agentSnapshot.name, "🗜️ Bağlam sınırı aşıldı; oto-compact #\(overflowCompactionCount) uygulandı (\(compacted.originalCharCount) → \(compacted.finalCharCount) kr), aynı modelde yeniden deneniyor.")
-                            continue
-                        }
-                    }
-                    lastErr = error
-                    recordModelFailure(provider: currentProv, modelId: currentModel, error: error)
-                    log(.warning, source: agentSnapshot.name, "⚠️ \(currentProv.name) / \(currentModel) yanıt vermedi: \(error.localizedDescription)")
-                    break
-                }
-            }
-
-            if idx + 1 < limited.count {
-                let next = limited[idx + 1]
-                log(.warning, source: agentSnapshot.name, "➡️ Sıradaki modele geçiliyor: \(next.provider.name) / \(next.model)")
-                try? await Task.sleep(nanoseconds: 250_000_000)
-            }
-        }
-        return (LLMFinalResponse(content: "", reasoning: "", resolvedModel: primaryModel, latencyMs: 0), primaryProvider, false, lastErr ?? LLMClientError.emptyResponse)
-    }
+    // MARK: - Turn Delegation & Failover -> OfficeEngine+TurnLoop.swift
 
     @discardableResult
     func compactAgentHistory(
@@ -2414,13 +2498,34 @@ final class OfficeEngine: ObservableObject {
         guard let idx = agents.firstIndex(where: { $0.id == agentId }) else {
             return ContextCompactor.CompactionResult(messages: [], summaryText: "", compactedMessageCount: 0, originalCharCount: 0, finalCharCount: 0)
         }
+        let originalMessages = agents[idx].messages
+        let agentName = agents[idx].name
         let result = ContextCompactor.compactHistory(
-            agents[idx].messages,
+            originalMessages,
             charBudget: charBudget,
             keepRecentCount: keepRecentCount,
             force: force
         )
         if result.didCompact && !result.messages.isEmpty {
+            if shouldPersistMemory {
+                let keptIds = Set(result.messages.map(\.id))
+                let secrets = knownSecretsForRedaction()
+                for msg in originalMessages where !keptIds.contains(msg.id) && !ContextCompactor.isSummaryMessage(msg) {
+                    memoryService.indexMessage(
+                        id: msg.id,
+                        agentId: agentId,
+                        agentName: agentName,
+                        role: msg.role,
+                        content: msg.content,
+                        reasoning: msg.reasoning ?? "",
+                        modelUsed: msg.modelUsed,
+                        createdAt: msg.timestamp,
+                        toolCalls: msg.toolCalls,
+                        knownSecrets: secrets,
+                        isCompacted: true
+                    )
+                }
+            }
             agents[idx].messages = result.messages
             agents[idx].agyConversationId = nil
             compactionEventCount += 1
@@ -2430,1044 +2535,27 @@ final class OfficeEngine: ObservableObject {
         return result
     }
 
-    // MARK: - Direct Execution + Multi-Step Tools + Inter-Agent Delegation (Loop Guarded)
-
-    func sendMessage(to agentId: UUID, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        if trimmed.lowercased() == "/compact" {
-            let res = compactAgentHistory(for: agentId, force: true)
-            if !res.didCompact {
-                log(.info, source: "Auto-Compact", "Sıkıştırılacak yeterli geçmiş yok (\(res.originalCharCount) kr).")
-            }
-            return
-        }
-
-        let lowerTrimmed = trimmed.lowercased()
-        if lowerTrimmed == "/caveman" || lowerTrimmed.hasPrefix("/caveman ") {
-            let arg = lowerTrimmed.dropFirst("/caveman".count).trimmingCharacters(in: .whitespaces)
-            switch arg {
-            case "off", "stop": cavemanMode = .off
-            case "lite": cavemanMode = .lite
-            case "ultra": cavemanMode = .ultra
-            default: cavemanMode = .full
-            }
-            saveConfig()
-            log(.info, source: "Caveman", "Mod → \(cavemanMode.rawValue)")
-            return
-        }
-
-        activeTasks[agentId]?.cancel()
-        let token = UUID()
-        activeTaskTokens[agentId] = token
-        activeTasks[agentId] = Task { @MainActor [weak self] in
-            _ = await self?.executeTurn(agentId: agentId, prompt: trimmed, zone: .desk, handoffDepth: 0, turnToken: token)
-            if self?.activeTaskTokens[agentId] == token {
-                self?.activeTasks.removeValue(forKey: agentId)
-                self?.activeTaskTokens.removeValue(forKey: agentId)
-            }
-        }
-    }
-
-    private func streamTurnWithLiveUpdates(
-        agentId: UUID,
-        replyId: UUID,
-        zone: OfficeZone,
-        provider: APIProviderConfig,
-        model: String,
-        systemPrompt: String,
-        messages: [ChatMessage],
-        temperature: Double,
-        agyConversationId: String?,
-        bannerPrefix: String,
-        reasoningStepLabel: String?,
-        preserveExistingProseWhenEmpty: Bool
-    ) async throws -> LLMFinalResponse {
-        let (stream, continuation) = AsyncStream.makeStream(of: LLMStreamDelta.self)
-        let consumer = Task { @MainActor [weak self] in
-            var streamedRaw = ""
-            for await delta in stream {
-                guard let self, !Task.isCancelled,
-                      let ai = self.agents.firstIndex(where: { $0.id == agentId }),
-                      let mi = self.agents[ai].messages.firstIndex(where: { $0.id == replyId }) else { continue }
-
-                if let toolBubble = delta.activeToolBubble {
-                    withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
-                        self.agents[ai].status = .runningTool
-                        if reasoningStepLabel == nil {
-                            self.agents[ai].currentPosition = Point2D(x: 0.80, y: 0.72)
-                            self.agents[ai].currentZone = .serverRack
-                        }
-                        self.agents[ai].statusBubble = toolBubble
-                    }
-                }
-                if let completed = delta.completedToolCall {
-                    self.agents[ai].messages[mi].toolCalls.append(completed)
-                    self.totalToolCallsExecuted += 1
-                }
-                if delta.touchedFilePath != nil {
-                    self.workspaceRefreshNonce += 1
-                }
-                if !delta.reasoningChunk.isEmpty {
-                    self.agents[ai].messages[mi].reasoning = (self.agents[ai].messages[mi].reasoning ?? "") + delta.reasoningChunk
-                    self.agents[ai].status = .thinking
-                    self.agents[ai].statusBubble = reasoningStepLabel ?? "🧠 Akıl yürütüyor..."
-                }
-                if !delta.contentChunk.isEmpty {
-                    streamedRaw += delta.contentChunk
-                    let cleanLive = PowerShellTools.stripToolTags(from: streamedRaw, stripTrailingIncomplete: true)
-                    if !cleanLive.isEmpty {
-                        self.agents[ai].messages[mi].content = bannerPrefix + cleanLive
-                    } else if !preserveExistingProseWhenEmpty {
-                        self.agents[ai].messages[mi].content = "⚡️ Araç çalıştırılıyor..."
-                    }
-                    if reasoningStepLabel == nil && zone != .meetingRoom && self.agents[ai].currentZone == .serverRack {
-                        withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
-                            self.agents[ai].currentPosition = self.agents[ai].deskPosition
-                            self.agents[ai].currentZone = zone
-                        }
-                    }
-                    self.agents[ai].status = zone == .meetingRoom ? .collaborating : .working
-                    self.agents[ai].statusBubble = String((cleanLive.isEmpty ? streamedRaw : cleanLive).replacingOccurrences(of: "\n", with: " ").suffix(38))
-                }
-            }
-        }
-
-        do {
-            let res = try await LLMClient.shared.streamChat(
-                provider: provider,
-                model: model,
-                systemPrompt: systemPrompt,
-                messages: messages,
-                temperature: temperature,
-                stream: enableStreaming,
-                workspacePath: workspacePath,
-                allowLocalEdits: allowFileWrites,
-                agyConversationId: agyConversationId,
-                onDelta: { delta in
-                    continuation.yield(delta)
-                }
-            )
-            continuation.finish()
-            await consumer.value
-            return res
-        } catch {
-            continuation.finish()
-            consumer.cancel()
-            await consumer.value
-            throw error
-        }
+    func archivedMessageRemainingCount(for agentId: UUID) -> Int {
+        guard let agent = agents.first(where: { $0.id == agentId }) else { return 0 }
+        let existingIds = Set(agent.messages.map(\.id))
+        return memoryService.countArchivedMessages(forAgentId: agentId, excludingIds: existingIds)
     }
 
     @discardableResult
-    func executeTurn(agentId: UUID, prompt: String, zone: OfficeZone, handoffDepth: Int = 0, handoffChain: Set<UUID> = [], turnToken: UUID? = nil) async -> String? {
-        guard let initialIdx = agents.firstIndex(where: { $0.id == agentId }),
-              let prov = provider(for: agents[initialIdx].providerId) else { return nil }
-
-        withAnimation(.spring(response: 0.85, dampingFraction: 0.78)) {
-            if zone == .meetingRoom {
-                let angle = Double(initialIdx) * (2.0 * Double.pi / Double(max(1, agents.count)))
-                agents[initialIdx].currentPosition = Point2D(x: 0.50 + cos(angle) * 0.125, y: 0.50 + sin(angle) * 0.082)
-            } else {
-                agents[initialIdx].currentPosition = agents[initialIdx].deskPosition
-            }
-            agents[initialIdx].currentZone = zone
-            agents[initialIdx].status = zone == .meetingRoom ? .collaborating : .thinking
-            agents[initialIdx].statusBubble = "\(prov.name) bağlanıyor..."
-        }
-
-        agents[initialIdx].messages.append(ChatMessage(role: "user", content: prompt))
-        let replyId = UUID()
-        agents[initialIdx].messages.append(ChatMessage(id: replyId, role: "assistant", content: "", modelUsed: agents[initialIdx].modelId, providerName: prov.name))
-
-        func liveIndices() -> (ai: Int, mi: Int)? {
-            guard let aIdx = agents.firstIndex(where: { $0.id == agentId }),
-                  let mIdx = agents[aIdx].messages.firstIndex(where: { $0.id == replyId }) else { return nil }
-            return (aIdx, mIdx)
-        }
-
-        let model = agents[initialIdx].modelId.isEmpty ? prov.defaultModel : agents[initialIdx].modelId
-        let initialConvId = (zone == .desk && prov.kind == .antigravityCLI) ? agents[initialIdx].agyConversationId : nil
-        let agentName = agents[initialIdx].name
-        let reqId = beginTrackedRequest(title: prompt, prompt: prompt, agentName: agentName, modelName: model)
-        advanceTrackedRequest(reqId, to: .analyzing, agentName: agentName, modelName: model)
-
-        func resetCancelled() {
-            advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: model, failed: true)
-            let isCurrentTurn = (turnToken == nil) || (activeTaskTokens[agentId] == nil) || (activeTaskTokens[agentId] == turnToken)
-            if isCurrentTurn, let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
-                    agents[aIdx].status = .idle
-                    agents[aIdx].statusBubble = "Durduruldu"
-                    agents[aIdx].currentPosition = agents[aIdx].deskPosition
-                    agents[aIdx].currentZone = .desk
-                }
-                if let mIdx = agents[aIdx].messages.firstIndex(where: { $0.id == replyId }),
-                   agents[aIdx].messages[mIdx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    agents[aIdx].messages[mIdx].content = "⏹️ Görev kullanıcı tarafından durduruldu."
-                }
-                saveConfig()
-            }
-        }
-
-        // Proactive in-place compaction for multi-hour sessions so persistent memory never truncates goals blindly
-        let priorMessages = Array(agents[initialIdx].messages.dropLast(2))
-        if priorMessages.count > 34 || ContextCompactor.estimatedChars(of: priorMessages) > 42_000 {
-            let persistentCompact = ContextCompactor.compactHistory(priorMessages, charBudget: 24_000, keepRecentCount: 12)
-            if persistentCompact.didCompact && !persistentCompact.messages.isEmpty {
-                let tailTwo = Array(agents[initialIdx].messages.suffix(2))
-                agents[initialIdx].messages = persistentCompact.messages + tailTwo
-                agents[initialIdx].agyConversationId = nil
-                compactionEventCount += 1
-                saveConfig()
-                log(.info, source: agentName, "🗜️ Oto-Compact (Oturum): \(persistentCompact.compactedMessageCount) eski mesaj özetlendi (\(persistentCompact.originalCharCount) → \(persistentCompact.finalCharCount) kr).")
-            }
-        }
-
-        let rawTurnHistory = Array(agents[initialIdx].messages.dropLast())
-        let compactedTurn = ContextCompactor.compactHistory(rawTurnHistory, charBudget: 24_000, keepRecentCount: 10)
-        if compactedTurn.didCompact && !compactedTurn.messages.isEmpty {
-            compactionEventCount += 1
-            log(.info, source: agentName, "🗜️ Bağlam Sıkıştırıldı: \(compactedTurn.compactedMessageCount) mesaj özetlendi (\(compactedTurn.originalCharCount) → \(compactedTurn.finalCharCount) kr).")
-        }
-        let history = compactedTurn.messages.isEmpty ? Array(rawTurnHistory.suffix(10)) : compactedTurn.messages
-        let initialSnapshot = agents[initialIdx]
-
-        let initialOutcome = await runTurnStepWithFailover(
-            agentId: agentId,
-            replyId: replyId,
-            zone: zone,
-            agentSnapshot: initialSnapshot,
-            primaryProvider: prov,
-            primaryModel: model,
-            userPrompt: prompt,
-            messages: history,
-            maxAttempts: 12,
-            agyConversationId: initialConvId,
-            bannerPrefix: "",
-            reasoningStepLabel: nil,
-            preserveExistingProseWhenEmpty: false
-        )
-
-        if Task.isCancelled {
-            resetCancelled()
-            return nil
-        }
-
-        if let initialErr = initialOutcome.lastError {
-            advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: model, failed: true)
-            if let loc = liveIndices() {
-                agents[loc.ai].messages[loc.mi].content = "⚠️ Hata: Tüm model adayları denendi ancak yanıt alınamadı (\(initialErr.localizedDescription))."
-                agents[loc.ai].status = .error
-                agents[loc.ai].statusBubble = "API Hatası"
-                saveConfig()
-            }
-            if telegramNotifyEnabled && handoffDepth == 0 && !telegramChatId.isEmpty {
-                Task { await sendTelegramNotification(text: "⚠️ Crims Office (\(agentName)) hata: \(initialErr.localizedDescription)") }
-            }
-            log(.error, source: agentName, "Tüm model adayları başarısız: \(initialErr.localizedDescription)")
-            return nil
-        }
-
-        let res = initialOutcome.response
-        var successfulProv = initialOutcome.provider
-        advanceTrackedRequest(
-            reqId,
-            to: .working,
-            agentName: agentName,
-            modelName: res.resolvedModel,
-            inputTokens: res.inputTokens,
-            outputTokens: res.outputTokens,
-            latencyMs: res.latencyMs
-        )
-        var bannerPrefix = initialOutcome.usedFallback
-            ? "> ⚡️ **Otomatik Devralma:** `\(prov.name) / \(model)` yerine `\(successfulProv.name) / \(res.resolvedModel)` görevi devraldı.\n\n"
-            : ""
-
-        guard let startLoc = liveIndices() else {
-            advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: res.resolvedModel, failed: true)
-            return res.content
-        }
-        let initialClean = PowerShellTools.stripToolTags(from: res.content, stripTrailingIncomplete: true)
-        let hasInitialTools = enableLocalTools && !PowerShellTools.extractToolCalls(from: res.content).isEmpty
-        if !initialClean.isEmpty {
-            agents[startLoc.ai].messages[startLoc.mi].content = bannerPrefix + initialClean
-        } else if hasInitialTools {
-            agents[startLoc.ai].messages[startLoc.mi].content = bannerPrefix + "⚡️ Araçlar çalıştırılıyor..."
-        } else {
-            agents[startLoc.ai].messages[startLoc.mi].content = bannerPrefix + res.content
-        }
-        if !res.reasoning.isEmpty { agents[startLoc.ai].messages[startLoc.mi].reasoning = res.reasoning }
-        agents[startLoc.ai].messages[startLoc.mi].modelUsed = res.resolvedModel
-        agents[startLoc.ai].messages[startLoc.mi].providerName = successfulProv.name
-        agents[startLoc.ai].messages[startLoc.mi].latencyMs = res.latencyMs
-        agents[startLoc.ai].messages[startLoc.mi].usedFallback = initialOutcome.usedFallback
-        if successfulProv.kind != .antigravityCLI {
-            agents[startLoc.ai].agyConversationId = nil
-        } else if zone == .desk, let cid = res.agyConversationId, !cid.isEmpty {
-            agents[startLoc.ai].agyConversationId = cid
-        }
-        if !res.toolCalls.isEmpty {
-            agents[startLoc.ai].messages[startLoc.mi].toolCalls = res.toolCalls
-        }
-        if !res.touchedFiles.isEmpty {
-            let wsPrefix = workspacePath.hasSuffix("/") ? workspacePath : workspacePath + "/"
-            for full in res.touchedFiles {
-                let rel = full.hasPrefix(wsPrefix) ? String(full.dropFirst(wsPrefix.count)) : full
-                appendFileEditRecord(FileEditRecord(agentName: agentName, relativePath: rel, backupPath: "", wasNewFile: false, summary: "Araç düzenlemesi"))
-            }
-        }
-        if agents[startLoc.ai].currentZone == .serverRack && zone != .meetingRoom {
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
-                agents[startLoc.ai].currentPosition = agents[startLoc.ai].deskPosition
-                agents[startLoc.ai].currentZone = zone
-            }
-        }
-
-        // Continuous Multi-Step Autonomous ReAct Loop (extended for multi-hour collaboration: 48 lead / 24 sub-delegate)
-        let maxIterations = handoffDepth == 0 ? 48 : 24
-        let maxAutoContinues = handoffDepth == 0 ? 8 : 0
-        var activeModelName = res.resolvedModel
-        var totalLatencyMs = res.latencyMs
-        var totalInputTokens = res.inputTokens
-        var totalOutputTokens = res.outputTokens
-        var totalCachedTokens = res.cachedTokens
-        var totalReasoningTokens = res.reasoningTokens
-        var turnAgyConversationId = successfulProv.kind == .antigravityCLI ? res.agyConversationId : nil
-        var didStepFail = false
-        var didRequestHumanHandoff = false
-        var didEditCodeInTurn = !res.touchedFiles.isEmpty
-        var didRunBuildOrTestInTurn = res.toolCalls.contains { Self.isBuildOrTestCommand("\($0.name) \($0.argument)") && $0.succeeded }
-        var buildGateCycles = 0
-        if handoffDepth == 0 {
-            searchedTopicsByAgent[agentId] = []
-        }
-
-        if enableLocalTools {
-            var currentContent = res.content
-            var lastMeaningfulProse = initialClean
-            var iterationCount = 0
-            var autoContinueCount = 0
-            var malformedToolRetryCount = 0
-            var hiredInTurn = 0
-            var delegatedInTurn = 0
-            var lastToolSignature: String? = nil
-            var duplicateCallStreak = 0
-            var recentToolSignatures: [String] = []
-            var allRecordedToolCalls: [ToolCallRecord] = res.toolCalls
-            var currentHistory = history
-            currentHistory.append(ChatMessage(role: "assistant", content: res.content))
-
-            func applyStepOutcome(
-                _ outcome: (response: LLMFinalResponse, provider: APIProviderConfig, usedFallback: Bool, lastError: Error?),
-                stepLabel: String
-            ) -> Bool {
-                if Task.isCancelled { return false }
-                if let err = outcome.lastError {
-                    didStepFail = true
-                    log(.error, source: agentName, "\(stepLabel) başarısız: \(err.localizedDescription)")
-                    if let loc = liveIndices() {
-                        let base = lastMeaningfulProse.isEmpty ? agents[loc.ai].messages[loc.mi].content : (bannerPrefix + lastMeaningfulProse)
-                        agents[loc.ai].messages[loc.mi].content = base + "\n\n> ⚠️ **İşlem Uyarısı (\(stepLabel)):** Tüm model adayları yanıt veremedi (\(err.localizedDescription)). Araç çıktıları yukarıdaki rozetlerde görüntülenebilir."
-                    }
-                    return false
-                }
-                let nextStep = outcome.response
-                let prevProv = successfulProv
-                let prevModel = activeModelName
-                successfulProv = outcome.provider
-                activeModelName = nextStep.resolvedModel
-                if outcome.usedFallback || successfulProv.id != prevProv.id || activeModelName != prevModel {
-                    bannerPrefix = "> ⚡️ **Otomatik Devralma:** Göreve `\(successfulProv.name) / \(activeModelName)` kesintisiz devam ediyor.\n\n"
-                    log(.warning, source: agentName, "🔄 \(stepLabel) model geçişi → \(successfulProv.name) / \(activeModelName)")
-                    if let loc = liveIndices() {
-                        agents[loc.ai].messages[loc.mi].usedFallback = true
-                    }
-                }
-                if successfulProv.kind != .antigravityCLI {
-                    turnAgyConversationId = nil
-                    if let loc = liveIndices() {
-                        agents[loc.ai].agyConversationId = nil
-                    }
-                } else if let newCid = nextStep.agyConversationId, !newCid.isEmpty {
-                    turnAgyConversationId = newCid
-                    if zone == .desk, let loc = liveIndices() {
-                        agents[loc.ai].agyConversationId = newCid
-                    }
-                }
-                totalLatencyMs += nextStep.latencyMs
-                totalInputTokens += nextStep.inputTokens
-                totalOutputTokens += nextStep.outputTokens
-                totalCachedTokens += nextStep.cachedTokens
-                totalReasoningTokens += nextStep.reasoningTokens
-                if !nextStep.toolCalls.isEmpty {
-                    allRecordedToolCalls.append(contentsOf: nextStep.toolCalls)
-                    if nextStep.toolCalls.contains(where: { Self.isBuildOrTestCommand("\($0.name) \($0.argument)") && $0.succeeded }) {
-                        didRunBuildOrTestInTurn = true
-                    }
-                }
-                if !nextStep.touchedFiles.isEmpty {
-                    didEditCodeInTurn = true
-                    didRunBuildOrTestInTurn = false
-                    let wsPrefix = workspacePath.hasSuffix("/") ? workspacePath : workspacePath + "/"
-                    for full in nextStep.touchedFiles {
-                        let rel = full.hasPrefix(wsPrefix) ? String(full.dropFirst(wsPrefix.count)) : full
-                        appendFileEditRecord(FileEditRecord(agentName: agentName, relativePath: rel, backupPath: "", wasNewFile: false, summary: "Araç düzenlemesi"))
-                    }
-                }
-                currentContent = nextStep.content
-                currentHistory.append(ChatMessage(role: "assistant", content: nextStep.content))
-                let nextProse = PowerShellTools.stripToolTags(from: nextStep.content, stripTrailingIncomplete: true)
-                if !nextProse.isEmpty {
-                    lastMeaningfulProse = nextProse
-                }
-                if let loc = liveIndices() {
-                    let displayBody: String
-                    if !nextProse.isEmpty {
-                        displayBody = nextProse
-                    } else if !lastMeaningfulProse.isEmpty {
-                        displayBody = lastMeaningfulProse
-                    } else {
-                        let recentTools = Array(allRecordedToolCalls.suffix(3)).map(\.name).joined(separator: ", ")
-                        displayBody = recentTools.isEmpty
-                            ? "✅ \(iterationCount) araç adımı tamamlandı."
-                            : "⚡️ Araçlar çalıştırılıyor (\(recentTools))..."
-                    }
-                    agents[loc.ai].messages[loc.mi].content = bannerPrefix + displayBody
-                    agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
-                    agents[loc.ai].messages[loc.mi].modelUsed = activeModelName
-                    agents[loc.ai].messages[loc.mi].providerName = successfulProv.name
-                    agents[loc.ai].messages[loc.mi].latencyMs = totalLatencyMs
-                    if !nextStep.reasoning.isEmpty {
-                        agents[loc.ai].messages[loc.mi].reasoning = [agents[loc.ai].messages[loc.mi].reasoning, nextStep.reasoning].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n---\n")
-                    }
-                }
-                return true
-            }
-
-            while iterationCount < maxIterations {
-                if Task.isCancelled {
-                    resetCancelled()
-                    return nil
-                }
-                let calls = PowerShellTools.extractToolCalls(from: currentContent)
-                if calls.isEmpty {
-                    if PowerShellTools.hasMalformedOrIncompleteToolTag(in: currentContent),
-                       malformedToolRetryCount < 2,
-                       iterationCount + 1 < maxIterations {
-                        malformedToolRetryCount += 1
-                        iterationCount += 1
-                        log(.warning, source: agentName, "🧩 Eksik/bozuk <tool> etiketi yakalandı (\(malformedToolRetryCount)/2); ajan düzeltmeye yönlendiriliyor.")
-                        let repairTagDirective = """
-                        [ARAC ETİKETİ FORMAT HATASI (\(malformedToolRetryCount)/2)]:
-                        Önceki yanıtında kapanmamış veya bozuk `<tool>` etiketi var, bu nedenle araç çalıştırılamadı.
-                        Lütfen tam olarak `<tool name="arac_adi">parametre</tool>` biçiminde eksiksiz bir araç çağrısı gönder; tüm işi bitirdiysen hiçbir yarım `<tool>` etiketi bırakmadan doğrudan nihai mühendislik özetini yaz.
-                        """
-                        currentHistory.append(ChatMessage(role: "user", content: repairTagDirective))
-                        let snap = agents.first(where: { $0.id == agentId }) ?? initialSnapshot
-                        let repairOutcome = await runTurnStepWithFailover(
-                            agentId: agentId,
-                            replyId: replyId,
-                            zone: zone,
-                            agentSnapshot: snap,
-                            primaryProvider: successfulProv,
-                            primaryModel: activeModelName,
-                            userPrompt: prompt,
-                            messages: currentHistory,
-                            maxAttempts: 6,
-                            agyConversationId: successfulProv.kind == .antigravityCLI ? turnAgyConversationId : nil,
-                            bannerPrefix: bannerPrefix,
-                            reasoningStepLabel: "🧩 Araç biçimi onarılıyor...",
-                            preserveExistingProseWhenEmpty: true
-                        )
-                        if Task.isCancelled {
-                            resetCancelled()
-                            return nil
-                        }
-                        if !applyStepOutcome(repairOutcome, stepLabel: "Araç Biçim Onarımı \(malformedToolRetryCount)") { break }
-                        continue
-                    }
-
-                    // Automatic Build & Test Verification Gate when agent edited code but hasn't verified build yet
-                    if handoffDepth == 0,
-                       autoVerifyBuild,
-                       didEditCodeInTurn,
-                       !didRunBuildOrTestInTurn,
-                       !didRequestHumanHandoff,
-                       buildGateCycles < 2,
-                       iterationCount + 1 < maxIterations,
-                       let verifyCmd = PowerShellTools.detectBuildCommand(workspacePath: workspacePath, customOverride: customBuildCommand) {
-                        if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                            agents[aIdx].status = .runningTool
-                            agents[aIdx].statusBubble = "🔨 Build Gate: \(verifyCmd)"
-                        }
-                        log(.tool, source: "Build Gate", "Otomatik doğrulama çalıştırılıyor: `\(verifyCmd)`")
-                        let gateRes = await PowerShellTools.runCommand(verifyCmd, workspacePath: workspacePath, wrapWithRTK: enableRTKProxy)
-                        if Task.isCancelled {
-                            resetCancelled()
-                            return nil
-                        }
-                        allRecordedToolCalls.append(ToolCallRecord(name: "build_gate", argument: verifyCmd, output: gateRes.output, succeeded: gateRes.succeeded))
-                        totalToolCallsExecuted += 1
-                        if let loc = liveIndices() {
-                            agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
-                        }
-                        if gateRes.succeeded {
-                            didRunBuildOrTestInTurn = true
-                            lastBuildVerification = (true, "✅ `\(verifyCmd)` hatasız geçti!")
-                            log(.success, source: "Build Gate", "✅ \(verifyCmd) geçti.")
-                            if let loc = liveIndices(),
-                               !agents[loc.ai].messages[loc.mi].content.contains("Build Gate") {
-                                agents[loc.ai].messages[loc.mi].content += "\n\n> ✅ **Otomatik Build Gate:** `\(verifyCmd)` hatasız geçti."
-                            }
-                        } else {
-                            buildGateCycles += 1
-                            iterationCount += 1
-                            lastBuildVerification = (false, "⚠️ `\(verifyCmd)` hata verdi (Onarım \(buildGateCycles)/2)")
-                            log(.warning, source: "Build Gate", "⚠️ \(verifyCmd) başarısız (Onarım \(buildGateCycles)/2); ajan düzeltmeye yönlendiriliyor.")
-                            let repairDirective = """
-                            [OTOMATİK BUILD GATE HATASI — ONARIM \(buildGateCycles)/2]:
-                            Yaptığın dosya değişiklikleri sonrası çalıştırılan `\(verifyCmd)` komutu başarısız oldu:
-                            ```
-                            \(String(gateRes.output.prefix(3500)))
-                            ```
-                            Hatanın kök nedenini hemen `read_file`/`search_code` ile incele, `patch_file`/`write_file` ile düzelt ve tekrar doğrula.
-                            """
-                            currentHistory.append(ChatMessage(role: "user", content: repairDirective))
-                            let snap = agents.first(where: { $0.id == agentId }) ?? initialSnapshot
-                            let fixOutcome = await runTurnStepWithFailover(
-                                agentId: agentId,
-                                replyId: replyId,
-                                zone: zone,
-                                agentSnapshot: snap,
-                                primaryProvider: successfulProv,
-                                primaryModel: activeModelName,
-                                userPrompt: prompt,
-                                messages: currentHistory,
-                                maxAttempts: 6,
-                                agyConversationId: successfulProv.kind == .antigravityCLI ? turnAgyConversationId : nil,
-                                bannerPrefix: bannerPrefix,
-                                reasoningStepLabel: "🔧 Build onarımı (\(buildGateCycles)/2)...",
-                                preserveExistingProseWhenEmpty: true
-                            )
-                            if Task.isCancelled {
-                                resetCancelled()
-                                return nil
-                            }
-                            if !applyStepOutcome(fixOutcome, stepLabel: "Build Onarımı \(buildGateCycles)") { break }
-                            continue
-                        }
-                    }
-
-                    let currentProse = PowerShellTools.stripToolTags(from: currentContent)
-                    if !didRequestHumanHandoff, let continuePrompt = Self.autoContinuationDirective(
-                        userPrompt: prompt,
-                        currentProse: currentProse,
-                        planTasks: planTasks,
-                        hiredInTurn: hiredInTurn,
-                        delegatedInTurn: delegatedInTurn,
-                        autoContinueCount: autoContinueCount,
-                        maxAutoContinues: maxAutoContinues,
-                        handoffDepth: handoffDepth
-                    ), iterationCount + 1 < maxIterations {
-                        autoContinueCount += 1
-                        iterationCount += 1
-                        if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                            agents[aIdx].status = .thinking
-                            agents[aIdx].statusBubble = "🚀 Otonom devam (\(autoContinueCount)/\(maxAutoContinues))..."
-                        }
-                        log(.info, source: agentName, "🚀 Otonom süreklilik tetiklendi (\(autoContinueCount)/\(maxAutoContinues))")
-                        currentHistory.append(ChatMessage(role: "user", content: continuePrompt))
-                        let reactCompact = ContextCompactor.compactReActHistory(
-                            currentHistory,
-                            originalUserPrompt: prompt,
-                            charBudget: 28_000,
-                            keepRecent: 8
-                        )
-                        if reactCompact.didCompact && !reactCompact.messages.isEmpty {
-                            currentHistory = reactCompact.messages
-                            compactionEventCount += 1
-                            log(.info, source: agentName, "🗜️ ReAct Oto-Compact: \(reactCompact.compactedMessageCount) adım özetlendi (\(reactCompact.originalCharCount) → \(reactCompact.finalCharCount) kr).")
-                        }
-                        let snap = agents.first(where: { $0.id == agentId }) ?? initialSnapshot
-                        let contOutcome = await runTurnStepWithFailover(
-                            agentId: agentId,
-                            replyId: replyId,
-                            zone: zone,
-                            agentSnapshot: snap,
-                            primaryProvider: successfulProv,
-                            primaryModel: activeModelName,
-                            userPrompt: prompt,
-                            messages: currentHistory,
-                            maxAttempts: 6,
-                            agyConversationId: successfulProv.kind == .antigravityCLI ? turnAgyConversationId : nil,
-                            bannerPrefix: bannerPrefix,
-                            reasoningStepLabel: "🚀 Otonom devam (\(iterationCount)/\(maxIterations))...",
-                            preserveExistingProseWhenEmpty: true
-                        )
-                        if Task.isCancelled {
-                            resetCancelled()
-                            return nil
-                        }
-                        if !applyStepOutcome(contOutcome, stepLabel: "Otonom Devam \(autoContinueCount)") { break }
-                        continue
-                    }
-                    break
-                }
-
-                iterationCount += 1
-                var iterationOutputs: [String] = []
-
-                func checkDuplicateAndTrack(_ call: ParsedToolCall) -> String? {
-                    let callSig = "\(call.name)::\(call.argument)"
-                    if callSig == lastToolSignature {
-                        duplicateCallStreak += 1
-                    } else {
-                        lastToolSignature = callSig
-                        duplicateCallStreak = 0
-                    }
-                    recentToolSignatures.append(callSig)
-                    if recentToolSignatures.count > 8 {
-                        recentToolSignatures.removeFirst(recentToolSignatures.count - 8)
-                    }
-                    let isABABCycle = recentToolSignatures.count >= 4 && {
-                        let n = recentToolSignatures.count
-                        return recentToolSignatures[n - 1] == recentToolSignatures[n - 3]
-                            && recentToolSignatures[n - 2] == recentToolSignatures[n - 4]
-                            && recentToolSignatures[n - 1] != recentToolSignatures[n - 2]
-                    }()
-                    if duplicateCallStreak >= 2 || isABABCycle {
-                        return "Aynı araç çağrısı döngüsü (\(call.name)) tespit edildi; farklı bir parametre/komut kullan veya sonraki plan görevine geç."
-                    }
-                    return nil
-                }
-
-                // Execute pure read-only batches concurrently using unified PowerShellTools.isReadOnlyToolName
-                let engineHandledReadOnly: Set<String> = ["list_agents", "list_connectors", "swarm_status"]
-                let allPureLocalReads = calls.count > 1 && calls.allSatisfy {
-                    let cname = PowerShellTools.canonicalToolName($0.name).lowercased()
-                    return PowerShellTools.isReadOnlyToolName(cname) && !engineHandledReadOnly.contains(cname)
-                }
-                if allPureLocalReads {
-                    var uniqueCalls: [(Int, ParsedToolCall)] = []
-                    var blockedIndices: [Int: String] = [:]
-                    for (idx, call) in calls.enumerated() {
-                        if let loopMsg = checkDuplicateAndTrack(call) {
-                            blockedIndices[idx] = loopMsg
-                        } else {
-                            uniqueCalls.append((idx, call))
-                        }
-                    }
-                    if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                        withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
-                            agents[aIdx].status = .runningTool
-                            agents[aIdx].currentPosition = Point2D(x: 0.80, y: 0.72)
-                            agents[aIdx].currentZone = .serverRack
-                            agents[aIdx].statusBubble = "⚡️ \(uniqueCalls.count) paralel okuma..."
-                        }
-                    }
-                    let wsSnapshot = workspacePath
-                    let rtkSnapshot = enableRTKProxy
-                    let writesSnapshot = allowFileWrites
-                    let resultsMap = await withTaskGroup(of: (Int, LocalToolResult).self) { group in
-                        for (idx, c) in uniqueCalls {
-                            group.addTask {
-                                let res = await PowerShellTools.executeAgentTool(
-                                    name: c.name,
-                                    argument: c.argument,
-                                    agentName: agentName,
-                                    workspacePath: wsSnapshot,
-                                    useRTK: rtkSnapshot,
-                                    allowWrites: writesSnapshot
-                                )
-                                return (idx, res)
-                            }
-                        }
-                        var map: [Int: LocalToolResult] = [:]
-                        for await (idx, res) in group {
-                            map[idx] = res
-                        }
-                        return map
-                    }
-                    if Task.isCancelled {
-                        resetCancelled()
-                        return nil
-                    }
-                    for (idx, call) in calls.enumerated() {
-                        if let loopMsg = blockedIndices[idx] {
-                            iterationOutputs.append("[Tekrar Koruması]: \(loopMsg)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: loopMsg, succeeded: false))
-                        } else if let toolRes = resultsMap[idx] {
-                            log(.tool, source: agentName, "⚡️ \(call.name) → \(toolRes.commandUsed.prefix(50))")
-                            iterationOutputs.append("[\(call.name) (`\(toolRes.commandUsed)`)]:\n\(toolRes.output)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: toolRes.output, succeeded: toolRes.succeeded))
-                            totalToolCallsExecuted += 1
-                        }
-                    }
-                    if let loc = liveIndices() {
-                        agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
-                    }
-                } else {
-                    for call in calls {
-                        if Task.isCancelled {
-                            resetCancelled()
-                            return nil
-                        }
-                        if let loopMsg = checkDuplicateAndTrack(call) {
-                            iterationOutputs.append("[Tekrar Koruması]: \(loopMsg)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: loopMsg, succeeded: false))
-                            continue
-                        }
-
-                    if call.name == "create_plan" {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let pGoal = parts.count > 1 ? parts[0] : prompt
-                        let pTasks = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : call.argument
-                        let summary = applyCreatePlan(goal: pGoal, rawTasks: pTasks, by: agentName)
-                        if let loc = liveIndices() {
-                            agents[loc.ai].statusBubble = "📋 Plan oluşturuldu (\(planTasks.count) görev)"
-                        }
-                        if let caller = agents.first(where: { $0.id == agentId }) {
-                            recordDialogue(from: caller, toName: "Tüm Ofis", content: "📋 Yeni Plan (\(planTasks.count) görev): \(activePlanGoal)", kind: .handoff)
-                        }
-                        iterationOutputs.append(summary)
-                        allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: activePlanGoal, output: summary, succeeded: true))
-                    } else if call.name == "update_task" {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let tId = parts[0]
-                        let tStatus = parts.count > 1 ? parts[1] : "done"
-                        let tNote = parts.count > 2 ? parts[2] : ""
-                        let tAssignee = parts.count > 3 ? parts[3] : nil
-                        let msg = applyUpdateTask(identifier: tId, rawStatus: tStatus, note: tNote, assignee: tAssignee)
-                        iterationOutputs.append(msg)
-                        allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: "\(tId) → \(tStatus)", output: msg, succeeded: true))
-                    } else if call.name == "assign_task" && handoffDepth < 3 {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                        let taskIdOrTitle = parts.count >= 3 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Ekip Görevi (\(targetName))"
-                        let subTask = parts.count >= 3 ? parts.dropFirst(2).joined(separator: "|||") : (parts.count == 2 ? parts[1] : call.argument)
-                        let resDel = await performDelegation(
-                            fromAgentId: agentId,
-                            callerName: agentName,
-                            targetName: targetName,
-                            subTask: subTask,
-                            taskIdentifier: taskIdOrTitle,
-                            zone: zone,
-                            handoffDepth: handoffDepth,
-                            handoffChain: handoffChain
-                        )
-                        if resDel.succeeded { delegatedInTurn += 1 }
-                        iterationOutputs.append(resDel.output)
-                        allRecordedToolCalls.append(resDel.record)
-                    } else if call.name == "hire_agent" {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let hName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                        let matchingTemplate = roleTemplates.first(where: { $0.name.lowercased() == hName.lowercased() || $0.title.lowercased().contains(hName.lowercased()) })
-                        let hTitle = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : (matchingTemplate?.title ?? "Uzman Yazılımcı")
-                        let hEmoji = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespacesAndNewlines) : (matchingTemplate?.emoji ?? "⚡️")
-                        let hModel = parts.count > 3 ? parts[3].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                        let hPrompt = parts.count > 4 ? parts[4].trimmingCharacters(in: .whitespacesAndNewlines) : (matchingTemplate?.prompt ?? "")
-                        let hTemp = parts.count > 5 ? (Double(parts[5].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0.25) : 0.25
-
-                        let callerSnapshot = agents.first(where: { $0.id == agentId })
-                        let hireResult = hireAgent(
-                            name: hName,
-                            title: hTitle,
-                            emoji: hEmoji,
-                            modelId: hModel,
-                            systemPrompt: hPrompt,
-                            temperature: hTemp,
-                            hiredBy: callerSnapshot
-                        )
-                        if hireResult.success { hiredInTurn += 1 }
-                        iterationOutputs.append("[Ajan Kaynakları (AR)]:\n\(hireResult.message)")
-                        allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: "\(hName) (\(hTitle))", output: hireResult.message, succeeded: hireResult.success))
-                    } else if call.name == "add_template" {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        if parts.count >= 3 {
-                            let tName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let tTitle = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let tPrompt = parts[2].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let tEmoji = parts.count > 3 ? parts[3].trimmingCharacters(in: .whitespacesAndNewlines) : "⚡️"
-                            let inferredKw = ModelRouter.inferTemplateKeyword(name: tName, title: tTitle, prompt: tPrompt)
-                            let t = AgentRoleTemplate(name: tName, title: tTitle, emoji: tEmoji, accentHex: "#38BDF8", prompt: tPrompt, defaultModelKeyword: inferredKw, isCustom: true)
-                            addRoleTemplate(t)
-                            let msg = "Yeni şablon kaydedildi: \(tName) (\(tTitle))"
-                            iterationOutputs.append("[Şablon Sistemi]: \(msg)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: tName, output: msg, succeeded: true))
-                        } else {
-                            let err = "add_template format hatası. Beklenen: Ad|||Ünvan|||SistemPromptu[|||Emoji]"
-                            iterationOutputs.append("[Şablon Hatası]: \(err)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: err, succeeded: false))
-                        }
-                    } else if call.name == "list_agents" {
-                        var listText = "MEVCUT OFİS EKİBİ (\(agents.count) Ajan):\n"
-                        for a in agents {
-                            let provName = provider(for: a.providerId)?.name ?? "API"
-                            listText += "- \(a.emoji) \(a.name) (\(a.title)) · Model: \(a.modelId) (\(provName))\n"
-                        }
-                        iterationOutputs.append("[Ekip Listesi]:\n\(listText)")
-                        allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: ".", output: listText, succeeded: true))
-                    } else if call.name == "delegate" && handoffDepth < 3 {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                        let subTask = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : call.argument
-                        let resDel = await performDelegation(
-                            fromAgentId: agentId,
-                            callerName: agentName,
-                            targetName: targetName,
-                            subTask: subTask,
-                            taskIdentifier: nil,
-                            zone: zone,
-                            handoffDepth: handoffDepth,
-                            handoffChain: handoffChain
-                        )
-                        if resDel.succeeded { delegatedInTurn += 1 }
-                        iterationOutputs.append(resDel.output)
-                        allRecordedToolCalls.append(resDel.record)
-                    } else if call.name == "dismiss_agent" {
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                        let reason = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Görev tamamlandı"
-                        if let targetIndex = agents.firstIndex(where: { $0.name.lowercased() == targetName.lowercased() }) {
-                            let dismissedAgent = agents[targetIndex]
-                            if dismissedAgent.id == agentId {
-                                let msg = "Ajan kendini ekipten çıkaramaz."
-                                iterationOutputs.append("[Dismiss Hatası]: \(msg)")
-                                allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: msg, succeeded: false))
-                            } else {
-                                cancelIndividualTask(for: dismissedAgent.id)
-                                cleanupRemovedAgentUI(id: dismissedAgent.id)
-                                agents.removeAll { $0.id == dismissedAgent.id }
-                                if selectedAgentId == dismissedAgent.id { selectedAgentId = agentId }
-                                saveConfig()
-                                let msg = "'\(dismissedAgent.name)' (\(dismissedAgent.title)) ekipten çıkarıldı ve arşivlendi. Sebep: \(reason)"
-                                iterationOutputs.append("[Ekip Yönetimi]: \(msg)")
-                                allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: msg, succeeded: true))
-                                log(.info, source: agentName, msg)
-                            }
-                        } else {
-                            let err = "'\(targetName)' adlı ajan bulunamadı."
-                            iterationOutputs.append("[Dismiss Hatası]: \(err)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: err, succeeded: false))
-                        }
-                    } else if Self.isEcosystemOrBrowserTool(call.name) {
-                        if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                            withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
-                                agents[aIdx].status = .runningTool
-                                agents[aIdx].currentPosition = Point2D(x: 0.80, y: 0.72)
-                                agents[aIdx].currentZone = .serverRack
-                                agents[aIdx].statusBubble = "🌐 \(call.name): \(call.argument.prefix(20))"
-                            }
-                        }
-                        let ecoRes = await executeEcosystemOrBrowserTool(
-                            name: call.name,
-                            argument: call.argument,
-                            agentId: agentId,
-                            agentName: agentName
-                        )
-                        if ecoRes.requestedHandoff {
-                            didRequestHumanHandoff = true
-                        }
-                        log(.tool, source: agentName, "\(call.name) → \(call.argument.prefix(60))")
-                        iterationOutputs.append("[\(call.name)]:\n\(ecoRes.output)")
-                        allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: ecoRes.output, succeeded: ecoRes.succeeded))
-                        totalToolCallsExecuted += 1
-                    } else {
-                        if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                            withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
-                                agents[aIdx].status = .runningTool
-                                agents[aIdx].currentPosition = Point2D(x: 0.80, y: 0.72)
-                                agents[aIdx].currentZone = .serverRack
-                                agents[aIdx].statusBubble = "⚡️ \(call.name): \(call.argument.prefix(20))"
-                            }
-                        }
-                        let toolRes = await PowerShellTools.executeAgentTool(
-                            name: call.name,
-                            argument: call.argument,
-                            agentName: agentName,
-                            workspacePath: workspacePath,
-                            useRTK: enableRTKProxy,
-                            allowWrites: allowFileWrites
-                        )
-                        if let editRec = toolRes.editRecord {
-                            appendFileEditRecord(editRec)
-                            didEditCodeInTurn = true
-                            didRunBuildOrTestInTurn = false
-                            saveConfig()
-                        } else if Self.isBuildOrTestCommand("\(call.name) \(call.argument)") && toolRes.succeeded {
-                            didRunBuildOrTestInTurn = true
-                        }
-                        log(.tool, source: agentName, "\(toolRes.usedRTK ? "[RTK] " : "")\(call.name) → \(toolRes.commandUsed.prefix(60))")
-                        iterationOutputs.append("[\(call.name) (`\(toolRes.commandUsed)`)]:\n\(toolRes.output)")
-                        allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: toolRes.output, succeeded: toolRes.succeeded))
-                        totalToolCallsExecuted += 1
-                    }
-
-                    if let loc = liveIndices() {
-                        agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
-                    }
-                    }
-                }
-
-                guard !iterationOutputs.isEmpty else { break }
-
-                if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                    withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
-                        agents[aIdx].status = zone == .meetingRoom ? .collaborating : .thinking
-                        if zone != .meetingRoom {
-                            agents[aIdx].currentPosition = agents[aIdx].deskPosition
-                        }
-                        agents[aIdx].currentZone = zone
-                        agents[aIdx].statusBubble = "🧠 İnceliyor (Adım \(iterationCount)/\(maxIterations))..."
-                    }
-                }
-
-                let reachedFinalStep = iterationCount >= maxIterations
-                let planNote = planTasks.isEmpty ? "" : "\n\n\(planStatusBoardSummary())"
-                let stepFeedback: String
-                if reachedFinalStep {
-                    stepFeedback = """
-                    [ARAÇ VE İŞLEM ÇIKTILARI - ADIM \(iterationCount)/\(maxIterations) (NİHAİ ADIM SINIRI)]:
-                    \(iterationOutputs.joined(separator: "\n\n"))\(planNote)
-
-                    [NİHAİ RAPOR TALİMATI]:
-                    - Maksimum araç yürütme adımına ulaştın. Artık YENİ `<tool>` ÇAĞIRMA!
-                    - Şu ana kadarki gerçek araç çıktılarına dayanarak elde ettiğin tüm bulguları ve yapılanları aşağıdaki 4 aşamalı mühendislik formatında eksiksiz sun:
-                      ### 🎯 Durum & Analiz
-                      ### ⚡️ Yapılan İşlem & Araçlar
-                      ### 🔍 Kod & Değişiklik İncelemesi
-                      ### ✅ Sonuç & Sonraki Adım
-                    """
-                } else {
-                    stepFeedback = """
-                    [ARAÇ VE İŞLEM ÇIKTILARI - ADIM \(iterationCount)/\(maxIterations)]:
-                    \(iterationOutputs.joined(separator: "\n\n"))\(planNote)
-
-                    [DİSİPLİNLİ MÜHENDİSLİK & SÜREKLİLİK TALİMATI]:
-                    - Yukarıdaki gerçek araç çıktılarını dikkatle incele.
-                    - Aktif planda açık görev varsa veya yeni doğrulama/kodlama/terminal komutu gerekiyorsa YARIDA DURMA; hemen sıradaki `<tool name="...">parametre</tool>` etiketini çağır.
-                    - Yalnızca tüm plan görevleri tamamlanıp doğrulandıysa aşağıdaki 4 aşamalı mühendislik formatında nihai raporunu sun:
-                      ### 🎯 Durum & Analiz
-                      ### ⚡️ Yapılan İşlem & Araçlar
-                      ### 🔍 Kod & Değişiklik İncelemesi
-                      ### ✅ Sonuç & Sonraki Adım
-                    """
-                }
-
-                currentHistory.append(ChatMessage(role: "user", content: stepFeedback))
-                let reactCompact = ContextCompactor.compactReActHistory(
-                    currentHistory,
-                    originalUserPrompt: prompt,
-                    charBudget: 28_000,
-                    keepRecent: 8
-                )
-                if reactCompact.didCompact && !reactCompact.messages.isEmpty {
-                    currentHistory = reactCompact.messages
-                    compactionEventCount += 1
-                    log(.info, source: agentName, "🗜️ ReAct Oto-Compact: \(reactCompact.compactedMessageCount) adım özetlendi (\(reactCompact.originalCharCount) → \(reactCompact.finalCharCount) kr).")
-                }
-
-                let snap = agents.first(where: { $0.id == agentId }) ?? initialSnapshot
-                let stepOutcome = await runTurnStepWithFailover(
-                    agentId: agentId,
-                    replyId: replyId,
-                    zone: zone,
-                    agentSnapshot: snap,
-                    primaryProvider: successfulProv,
-                    primaryModel: activeModelName,
-                    userPrompt: prompt,
-                    messages: currentHistory,
-                    maxAttempts: 6,
-                    agyConversationId: successfulProv.kind == .antigravityCLI ? turnAgyConversationId : nil,
-                    bannerPrefix: bannerPrefix,
-                    reasoningStepLabel: "🧠 Akıl yürütüyor (Adım \(iterationCount)/\(maxIterations))...",
-                    preserveExistingProseWhenEmpty: true
-                )
-
-                if Task.isCancelled {
-                    resetCancelled()
-                    return nil
-                }
-
-                if !applyStepOutcome(stepOutcome, stepLabel: "ReAct Adım \(iterationCount)") { break }
-                if reachedFinalStep { break }
-            }
-        }
-
-        if Task.isCancelled {
-            resetCancelled()
-            return nil
-        }
-
-        if handoffDepth == 0 {
-            searchedTopicsByAgent.removeValue(forKey: agentId)
-        }
-
-        if didStepFail {
-            advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: activeModelName, failed: true)
-            if let aiErr = agents.firstIndex(where: { $0.id == agentId }) {
-                agents[aiErr].status = .error
-                agents[aiErr].statusBubble = "Adım Hatası"
-                saveConfig()
-            }
-            return nil
-        }
-
-        guard let aiFinal = agents.firstIndex(where: { $0.id == agentId }) else {
-            advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: activeModelName, failed: true)
-            return res.content
-        }
-        let finalMsg = agents[aiFinal].messages.first(where: { $0.id == replyId })
-        let finalToolsCount = finalMsg?.toolCalls.count ?? res.toolCalls.count
-        agents[aiFinal].completedTasks += 1
-        agents[aiFinal].status = .idle
-        agents[aiFinal].statusBubble = didRequestHumanHandoff
-            ? "🧑💻 Browser onayı bekliyor"
-            : "Tamamlandı (\(totalLatencyMs) ms)"
-        let aggregatedResponse = LLMFinalResponse(
-            content: finalMsg?.content ?? res.content,
-            reasoning: finalMsg?.reasoning ?? res.reasoning,
-            resolvedModel: activeModelName,
-            latencyMs: totalLatencyMs,
-            inputTokens: totalInputTokens,
-            outputTokens: totalOutputTokens,
-            cachedTokens: totalCachedTokens,
-            reasoningTokens: totalReasoningTokens
-        )
-        recordTurnCostTelemetry(
-            agentId: agentId,
-            provider: successfulProv,
-            modelId: activeModelName,
-            response: aggregatedResponse,
-            promptChars: prompt.count,
-            toolCallsCount: finalToolsCount
-        )
-        advanceTrackedRequest(
-            reqId,
-            to: .done,
-            agentName: agentName,
-            modelName: activeModelName,
-            inputTokens: max(0, totalInputTokens - res.inputTokens),
-            outputTokens: max(0, totalOutputTokens - res.outputTokens),
-            latencyMs: max(0, totalLatencyMs - res.latencyMs)
-        )
-        saveConfig()
-        if persistConfig && handoffDepth == 0 && didEditCodeInTurn {
-            let targetWS = workspacePath
-            Task { @MainActor [weak self] in
-                await self?.scheduleGraphifyAutoIndexIfNeeded(for: targetWS, incremental: true)
-            }
-        }
-        log(.success, source: agentName, "Tamamlandı (\(activeModelName) · \(totalLatencyMs) ms)")
-        let replyContent = finalMsg?.content ?? res.content
-        if telegramNotifyEnabled && handoffDepth == 0 && !telegramChatId.isEmpty {
-            let preview = String(replyContent.replacingOccurrences(of: "\n", with: " ").prefix(280))
-            Task { await sendTelegramNotification(text: "✅ Crims Office · \(agentName) (\(activeModelName)):\n\(preview)") }
-        }
-        return replyContent
+    func loadOlderArchivedMessages(for agentId: UUID, limit: Int = 25) -> Int {
+        guard let idx = agents.firstIndex(where: { $0.id == agentId }) else { return 0 }
+        let existingIds = Set(agents[idx].messages.map(\.id))
+        let page = memoryService.loadArchivedMessagesPage(forAgentId: agentId, excludingIds: existingIds, limit: limit)
+        guard !page.messages.isEmpty else { return 0 }
+        let existingSet = Set(agents[idx].messages.map(\.id))
+        let freshOlder = page.messages.filter { !existingSet.contains($0.id) }
+        guard !freshOlder.isEmpty else { return 0 }
+        agents[idx].messages.insert(contentsOf: freshOlder, at: 0)
+        log(.info, source: agents[idx].name, "🗂️ Arşivden +\(freshOlder.count) eski mesaj yüklendi (kalan arşiv: \(page.remainingCount)).")
+        return freshOlder.count
     }
+
+    // MARK: - Direct Execution + Multi-Step Tools + ReAct Loop -> OfficeEngine+TurnLoop.swift
 
     // MARK: - Multi-Agent Orchestrator (Live Debate, Autonomous Project Sprint + Build Self-Heal, Sequential, Parallel)
 
@@ -3535,6 +2623,11 @@ final class OfficeEngine: ObservableObject {
         pipelineToken = nil
         pipelineTask?.cancel()
         pipelineTask = nil
+        if activeSprintSession?.status == .running {
+            activeSprintSession?.status = .paused
+            activeSprintSession?.lastUpdate = Date()
+            saveConfig()
+        }
         for a in agents {
             cancelIndividualTask(for: a.id)
         }
@@ -3546,371 +2639,57 @@ final class OfficeEngine: ObservableObject {
         log(.warning, source: "Ofis Görevi", "Çoklu ajan oturumu kullanıcı tarafından durduruldu.")
     }
 
-    func runOfficePipeline(
-        goal: String,
-        participantIds: [UUID],
-        mode: PipelineMode,
-        debateRounds: Int = 2,
-        swarmTopology: SwarmsTopology = .auto,
-        swarmMaxLoops: Int = 1,
-        rearrangeFlow: String = ""
-    ) {
-        let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isRunningPipeline, !trimmed.isEmpty, !participantIds.isEmpty else { return }
-
-        let pToken = UUID()
-        pipelineToken = pToken
-        isRunningPipeline = true
-        lastPipelineOutputs = []
-        lastBuildVerification = nil
-        pipelineStatusText = mode == .swarms
-            ? "Swarms (\(swarmTopology.rawValue)) oturumu hazırlanıyor..."
-            : "Ajanlar toplantı odasında toplanıyor..."
-        log(.info, source: "Ofis Görevi", "Başlatıldı: \(mode.rawValue) (\(participantIds.count) ajan)")
-
-        pipelineTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.pipelineToken == pToken {
-                    self.isRunningPipeline = false
-                    self.pipelineTask = nil
-                    self.pipelineToken = nil
-                    self.recallAllAgentsToDesks()
-                }
-            }
-
-            switch mode {
-            case .swarms:
-                await self.runSwarmsOrchestration(
-                    goal: trimmed,
-                    participantIds: participantIds,
-                    topology: swarmTopology,
-                    maxLoops: max(1, min(6, swarmMaxLoops)),
-                    rearrangeFlow: rearrangeFlow
-                )
-            case .debate:
-                await self.runLiveDebate(goal: trimmed, participantIds: participantIds, rounds: max(2, min(4, debateRounds)))
-            case .projectSprint:
-                await self.runAutonomousProjectSprint(goal: trimmed, participantIds: participantIds)
-            case .sequential:
-                var ctx = "ANA HEDEF:\n\(trimmed)"
-                var prevId: UUID? = nil
-                for (step, id) in participantIds.enumerated() {
-                    if Task.isCancelled { break }
-                    guard let a = self.agents.first(where: { $0.id == id }) else { continue }
-                    if let pId = prevId {
-                        self.showBeam(from: pId, to: id, label: "➡️ Devir", accentHex: a.accentHex, duration: 5.0)
-                    }
-                    self.pipelineStatusText = "Adım \(step + 1)/\(participantIds.count): \(a.name) çalışıyor..."
-                    let p = step == 0
-                        ? "OFİS GÖREVİ:\n\(trimmed)"
-                        : "OFİS GÖREVİ (Adım \(step + 1)):\n\(ctx)\n\nRolün (\(a.title)) kapsamında görevi bir sonraki aşamaya taşı."
-                    if let out = await self.executeTurn(agentId: id, prompt: p, zone: .meetingRoom) {
-                        self.lastPipelineOutputs.append((a.name, a.title, a.modelId, out))
-                        self.recordDialogue(from: a, toName: "Ekip", content: String(out.prefix(260)), kind: .handoff)
-                        ctx += "\n\n--- \(a.name) ÇIKTISI ---\n\(String(out.prefix(2400)))"
-                    }
-                    prevId = id
-                }
-            case .parallel:
-                self.pipelineStatusText = "\(participantIds.count) ajan paralel çalışıyor..."
-                await withTaskGroup(of: (UUID, String?).self) { group in
-                    for id in participantIds {
-                        group.addTask { @MainActor in
-                            let out = await self.executeTurn(agentId: id, prompt: "PARALEL OFİS GÖREVİ:\n\(trimmed)", zone: .meetingRoom)
-                            return (id, out)
-                        }
-                    }
-                    for await (id, out) in group {
-                        if let out, let a = self.agents.first(where: { $0.id == id }) {
-                            self.lastPipelineOutputs.append((a.name, a.title, a.modelId, out))
-                            self.recordDialogue(from: a, toName: "Ekip", content: String(out.prefix(220)), kind: .debate)
-                        }
-                    }
-                }
-            }
-
-            if !Task.isCancelled && self.autoSelfImprove && !self.lastPipelineOutputs.isEmpty {
-                await self.distillLessonFromRecentWork(topic: trimmed, outputs: self.lastPipelineOutputs)
-            }
-
-            if Task.isCancelled {
-                self.pipelineStatusText = "Görev durduruldu."
-            } else {
-                self.pipelineStatusText = "Görev tamamlandı (\(self.lastPipelineOutputs.count) çıktı)."
-            }
-        }
-    }
-
-    private func runSwarmsOrchestration(
-        goal: String,
-        participantIds: [UUID],
-        topology: SwarmsTopology,
-        maxLoops: Int,
-        rearrangeFlow: String
-    ) async {
-        let participants = participantIds.compactMap { id in agents.first(where: { $0.id == id }) }
-        guard !participants.isEmpty else { return }
-
-        for (idx, a) in participants.enumerated() {
-            if let ai = agents.firstIndex(where: { $0.id == a.id }) {
-                withAnimation(.spring(response: 0.75, dampingFraction: 0.8)) {
-                    let angle = Double(idx) * (2.0 * Double.pi / Double(max(1, participants.count)))
-                    agents[ai].currentPosition = Point2D(x: 0.50 + cos(angle) * 0.125, y: 0.50 + sin(angle) * 0.082)
-                    agents[ai].currentZone = .meetingRoom
-                    agents[ai].status = .collaborating
-                    agents[ai].statusBubble = "🐝 Swarms (\(topology.rawValue))"
-                }
-            }
-        }
-
-        pipelineStatusText = "Swarms Daemon doğrulanıyor..."
-        let boot = await SwarmsRuntimeService.ensureDaemonRunning(workspacePath: workspacePath)
-        swarmsHealth = boot.health
-        syncSwarmsConnectorState(online: boot.online, health: boot.health, message: boot.message)
-
-        guard boot.online else {
-            log(.warning, source: "Swarms", "Daemon erişilemedi (\(boot.message)); yerel Swift akışına geçiliyor.")
-            pipelineStatusText = "Swarms çevrimdışı; yerel çoklu ajan akışına geçildi..."
-            if participants.count >= 2 && (topology == .debateWithJudge || topology == .groupChat || topology == .roundRobin) {
-                await runLiveDebate(goal: goal, participantIds: participantIds, rounds: 2)
-            } else {
-                for id in participantIds {
-                    if Task.isCancelled { break }
-                    if let a = agents.first(where: { $0.id == id }),
-                       let out = await executeTurn(agentId: id, prompt: "SWARMS YEDEK GÖREVİ:\n\(goal)", zone: .meetingRoom) {
-                        lastPipelineOutputs.append((a.name, a.title, a.modelId, out))
-                    }
-                }
-            }
-            return
-        }
-
-        if participants.count >= 2 {
-            for i in 0..<(participants.count - 1) {
-                showBeam(from: participants[i].id, to: participants[i + 1].id, label: "🐝 \(topology.rawValue)", accentHex: participants[i].accentHex, duration: 6.0)
-            }
-        }
-
-        pipelineStatusText = "🐝 Swarms (\(topology.rawValue)) çalışıyor (\(participants.count) ajan)..."
-        let payloads = SwarmsRuntimeService.buildAgentPayloads(
-            agents: participants,
-            providers: providers,
-            providerStatuses: providerStatuses,
-            providerCooldowns: providerCooldowns,
-            modelMetrics: modelMetrics
-        )
-        let trimmedFlow = rearrangeFlow.trimmingCharacters(in: .whitespacesAndNewlines)
-        let req = SwarmsRunRequestPayload(
-            task: goal,
-            swarmType: topology.rawValue,
-            maxLoops: maxLoops,
-            rearrangeFlow: (topology == .agentRearrange && !trimmedFlow.isEmpty) ? trimmedFlow : nil,
-            workspacePath: workspacePath,
-            allowLocalEdits: allowFileWrites,
-            agents: payloads,
-            director: payloads.first,
-            retryPolicy: SwarmsRetryPolicy(maxRetries: 3, initialDelay: 1.0, multiplier: 2.0)
-        )
-
-        do {
-            let res = try await SwarmsRuntimeService.runSwarm(req)
-            if Task.isCancelled { return }
-            lastSwarmsTelemetry = res.telemetry
-            recordSwarmsTelemetry(res.telemetry)
-            await refreshSwarmsStatus()
-
-            if res.steps.isEmpty && !res.finalOutput.isEmpty {
-                let lead = participants[0]
-                lastPipelineOutputs.append((lead.name, "Swarms · \(res.swarmType)", lead.modelId, res.finalOutput))
-                recordDialogue(from: lead, toName: "Swarms", content: String(res.finalOutput.prefix(260)), kind: .debate)
-                incrementCompletedTasks(for: lead.id)
-            } else {
-                var prevAgentId: UUID? = nil
-                for step in res.steps {
-                    let matched = participants.first(where: { $0.name.lowercased() == step.agentName.lowercased() })
-                    let modelLabel = step.model.isEmpty ? (matched?.modelId ?? "swarms") : step.model
-                    lastPipelineOutputs.append((step.agentName, "\(step.role) · \(res.swarmType)", modelLabel, step.output))
-                    if let matched {
-                        incrementCompletedTasks(for: matched.id)
-                        recordDialogue(from: matched, toName: "Swarms (\(res.swarmType))", content: String(step.output.prefix(260)), kind: .debate)
-                        if let prev = prevAgentId, prev != matched.id {
-                            showBeam(from: prev, to: matched.id, label: "🐝 Devir", accentHex: matched.accentHex, duration: 4.5)
-                        }
-                        prevAgentId = matched.id
-                    } else {
-                        recordDialogue(from: nil, toName: step.agentName, content: String(step.output.prefix(260)), kind: .debate)
-                    }
-                }
-            }
-            log(.success, source: "Swarms", "\(res.swarmType) tamamlandı (\(res.durationMs) ms, \(res.steps.count) adım).")
-        } catch {
-            if Task.isCancelled { return }
-            log(.warning, source: "Swarms", "Çalıştırma hatası (\(error.localizedDescription)); yerel Swift tartışmasına geçiliyor.")
-            pipelineStatusText = "Swarms hatası sonrası yerel yedek akış çalışıyor..."
-            await runLiveDebate(goal: goal, participantIds: participantIds, rounds: 2)
-        }
-    }
-
-    private func runLiveDebate(goal: String, participantIds: [UUID], rounds: Int) async {
-        var transcript = "TOPLANTI KONUSU: \(goal)"
-        var lastSpeakerId: UUID? = nil
-        let effectiveRounds = participantIds.count < 2 ? 1 : rounds
-        if participantIds.count < 2 {
-            log(.warning, source: "Toplantı", "Tartışma modu için en az 2 ajan önerilir; tek ajan derin analizi çalıştırılıyor.")
-        }
-
-        for round in 1...effectiveRounds {
-            for id in participantIds {
-                if Task.isCancelled { return }
-                guard let a = agents.first(where: { $0.id == id }) else { continue }
-                pipelineStatusText = "Tur \(round)/\(effectiveRounds) — \(a.emoji) \(a.name) söz aldı..."
-                if let prev = lastSpeakerId, prev != id {
-                    showBeam(from: prev, to: id, label: "🗣️ Tur \(round)", accentHex: a.accentHex, duration: 5.5)
-                }
-
-                let prompt: String
-                if effectiveRounds == 1 {
-                    prompt = "TEK AJAN MİMARİ DEĞERLENDİRMESİ\nKonu: \(goal)\n\nRolün (\(a.title)) kapsamında artıları, eksileri, riskleri ve kesin teknik kararı 4 aşamalı raporda sun."
-                } else if round == 1 && lastSpeakerId == nil {
-                    prompt = "CANLI EKİP TARTIŞMASI (Tur 1/\(effectiveRounds))\nKonu: \(goal)\n\nAçılış görüşünü ve somut teknik önerini kısa, net ve tartışmaya açık biçimde sun."
-                } else if round == effectiveRounds {
-                    prompt = "CANLI EKİP TARTIŞMASI (Final Turu \(round)/\(effectiveRounds))\n\(transcript)\n\nDiğer ekip arkadaşlarının argümanlarını değerlendir, çelişkileri çöz ve kendi rolün (\(a.title)) açısından nihai uzlaşma kararını yaz."
-                } else {
-                    prompt = "CANLI EKİP TARTIŞMASI (Tur \(round)/\(effectiveRounds))\n\(transcript)\n\nÖnceki konuşmacılara doğrudan isim vererek yanıt ver: katıldığın ve itiraz ettiğin noktaları, riskleri ve daha iyi alternatifi belirt."
-                }
-
-                if let out = await executeTurn(agentId: id, prompt: prompt, zone: .meetingRoom) {
-                    lastPipelineOutputs.append(("\(a.name) (Tur \(round))", a.title, a.modelId, out))
-                    recordDialogue(from: a, toName: "Toplantı Odası", content: String(out.prefix(280)), kind: .debate)
-                    transcript += "\n\n[\(a.name) — \(a.title) (Tur \(round))]:\n\(String(out.prefix(2000)))"
-                    transcript = ContextCompactor.compactDebateTranscript(transcript, goal: goal, maxChars: 12_000)
-                    lastSpeakerId = id
-                }
-            }
-        }
-    }
-
-    private func runAutonomousProjectSprint(goal: String, participantIds: [UUID]) async {
-        // Dynamically resolve roles from participant agents
-        let archCandidate = participantIds.first(where: { pid in
-            guard let a = agents.first(where: { $0.id == pid }) else { return false }
-            let n = a.name.lowercased(), t = a.title.lowercased()
-            return n.contains("atlas") || n.contains("mimar") || t.contains("mimar") || t.contains("architect")
-        }) ?? participantIds[0]
-
-        let coderCandidate = participantIds.first(where: { pid in
-            guard pid != archCandidate, let a = agents.first(where: { $0.id == pid }) else { return false }
-            let n = a.name.lowercased(), t = a.title.lowercased()
-            return n.contains("kod") || t.contains("yazılım") || t.contains("geliştirici") || t.contains("developer") || t.contains("swift")
-        }) ?? (participantIds.first(where: { $0 != archCandidate }) ?? archCandidate)
-
-        let auditorCandidate = participantIds.first(where: { pid in
-            guard pid != archCandidate && pid != coderCandidate, let a = agents.first(where: { $0.id == pid }) else { return false }
-            let n = a.name.lowercased(), t = a.title.lowercased()
-            return n.contains("denet") || n.contains("kalkan") || t.contains("denet") || t.contains("güvenlik") || t.contains("audit") || t.contains("qa")
-        }) ?? (participantIds.last ?? archCandidate)
-
-        let architectId = archCandidate
-        let coderId = coderCandidate
-        let auditorId = auditorCandidate
-
-        let coderAgent = agents.first(where: { $0.id == coderId })
-        let coderName = coderAgent?.name ?? "Geliştirici"
-
-        // Phase 1: Architect plans after inspecting workspace
-        var sprintContext = "PROJE SPRINT HEDEFİ:\n\(goal)\nAktif Klasör: \(workspacePath)"
-        if let arch = agents.first(where: { $0.id == architectId }) {
-            pipelineStatusText = "1/4 Mimari Plan: \(arch.name) projeyi inceliyor..."
-            let p1 = "\(sprintContext)\n\nGerekirse `list_dir` veya `read_file` kullanarak proje yapısını kontrol et. Değişecek dosyaları ve kesin uygulama adımlarını çıkar."
-            if let out1 = await executeTurn(agentId: architectId, prompt: p1, zone: .meetingRoom) {
-                lastPipelineOutputs.append((arch.name, "1. Mimari Plan", arch.modelId, out1))
-                recordDialogue(from: arch, toName: coderName, content: "Plan hazır: " + String(out1.prefix(220)), kind: .handoff)
-                sprintContext += "\n\n--- MİMARİ PLAN (\(arch.name)) ---\n\(String(out1.prefix(2600)))"
-            }
-        }
-        if Task.isCancelled { return }
-
-        // Phase 2: Coder implements changes safely (or prepares dry-run diff if writes are locked)
-        if let coder = coderAgent {
-            if architectId != coderId {
-                showBeam(from: architectId, to: coderId, label: "📐 Plan → Kod", accentHex: coder.accentHex, duration: 5.5)
-            }
-            pipelineStatusText = "2/4 Geliştirme: \(coder.name) \(allowFileWrites ? "kodu uyguluyor..." : "yama önerisi hazırlıyor...")"
-            let p2 = allowFileWrites
-                ? "\(sprintContext)\n\n[FAZ 2 — GELİŞTİRME ROLÜ]\nPlanı uygula. Dosya düzenlemesi gerekiyorsa `patch_file` veya `write_file` aracını kullan (her değişiklik otomatik yedeklenir)."
-                : "\(sprintContext)\n\n[FAZ 2 — SALT-OKUNUR ÖNERİ MODU]\nDosya yazma izni kapalı olduğu için dosyalara yazma yapmadan yalnızca doğrulanmış kod yama önerisi sun."
-            if let out2 = await executeTurn(agentId: coderId, prompt: p2, zone: .desk) {
-                lastPipelineOutputs.append((coder.name, allowFileWrites ? "2. Uygulama" : "2. Yama Önerisi", coder.modelId, out2))
-                recordDialogue(from: coder, toName: "Ekip", content: "Uygulama tamam: " + String(out2.prefix(220)), kind: .handoff)
-                sprintContext += "\n\n--- KOD UYGULAMASI (\(coder.name)) ---\n\(String(out2.prefix(2600)))"
-            }
-        }
-        if Task.isCancelled { return }
-
-        // Phase 3: Build/Test Verification + Automatic Self-Healing (up to 2 retries when writes allowed!)
-        if autoVerifyBuild, let buildCmd = PowerShellTools.detectBuildCommand(workspacePath: workspacePath, customOverride: customBuildCommand) {
-            var attempt = 0
-            while attempt <= 2 {
-                if Task.isCancelled { return }
-                let label = attempt == 0 ? "İlk Kontrol" : "Onarım Sonrası \(attempt)/2"
-                pipelineStatusText = "3/4 Doğrulama: `\(buildCmd)` çalıştırılıyor (\(label))..."
-                let buildRes = await PowerShellTools.runCommand(buildCmd, workspacePath: workspacePath, wrapWithRTK: enableRTKProxy)
-                if Task.isCancelled { return }
-                if buildRes.succeeded {
-                    lastBuildVerification = (true, "✅ `\(buildCmd)` hatasız geçti!")
-                    log(.success, source: "Build Gate", "`\(buildCmd)` başarılı.")
-                    recordDialogue(from: nil, toName: "Ekip", content: "✅ Derleme/Test geçti: `\(buildCmd)`", kind: .buildFix)
-                    sprintContext += "\n\n--- BUILD DOĞRULAMA: BAŞARILI (`\(buildCmd)`) ---"
-                    break
-                } else {
-                    lastBuildVerification = (false, "⚠️ `\(buildCmd)` hata verdi (\(label))")
-                    if !allowFileWrites {
-                        log(.warning, source: "Build Gate", "Derleme hatası tespit edildi; dosya yazma kapalı olduğu için otomatik onarım atlandı.")
-                        sprintContext += "\n\n--- BUILD HATASI (Salt-okunur mod) ---\n\(buildRes.output.prefix(2500))"
-                        break
-                    }
-                    if attempt == 2 {
-                        sprintContext += "\n\n--- BUILD HATASI (2 onarım sonrası) ---\n\(buildRes.output.prefix(2500))"
-                        break
-                    }
-                    log(.warning, source: "Build Gate", "Hata tespit edildi, \(coderName)'ye otomatik onarım \(attempt + 1)/2 gönderiliyor...")
-                    if let coder = coderAgent {
-                        showBeam(from: auditorId, to: coderId, label: "🔧 Onarım #\(attempt + 1)", accentHex: "#EF4444", duration: 5.0)
-                        recordDialogue(from: nil, toName: coder.name, content: "Build hatası yakalandı, otomatik onarım \(attempt + 1)/2 başlatıldı.", kind: .buildFix)
-                        let fixPrompt = "OTOMATİK ONARIM (Deneme \(attempt + 1)/2)\n`\(buildCmd)` komutu şu hatayla başarısız oldu:\n```\n\(buildRes.output.prefix(3500))\n```\nKök nedeni bul ve `patch_file` / `write_file` ile hatayı düzelt."
-                        if let fixOut = await executeTurn(agentId: coderId, prompt: fixPrompt, zone: .desk) {
-                            lastPipelineOutputs.append((coder.name, "Otomatik Onarım #\(attempt + 1)", coder.modelId, fixOut))
-                        }
-                    }
-                    attempt += 1
-                }
-            }
-        }
-        if Task.isCancelled { return }
-
-        // Phase 4: Security & Quality Audit
-        if let auditor = agents.first(where: { $0.id == auditorId }) {
-            if coderId != auditorId {
-                showBeam(from: coderId, to: auditorId, label: "🛡️ Audit", accentHex: auditor.accentHex, duration: 5.0)
-            }
-            pipelineStatusText = "4/4 Denetim: \(auditor.name) son kontrolü yapıyor..."
-            let p4 = "\(sprintContext)\n\n[FAZ 4 — GÜVENLİK & KALİTE DENETİMİ]\nYapılan değişiklikleri ve doğrulama sonucunu denetle. Kalan riskleri veya onay durumunu net yaz."
-            if let out4 = await executeTurn(agentId: auditorId, prompt: p4, zone: .meetingRoom) {
-                lastPipelineOutputs.append((auditor.name, "4. Güvenlik & Kalite Denetimi", auditor.modelId, out4))
-                recordDialogue(from: auditor, toName: "Ekip", content: "Denetim: " + String(out4.prefix(220)), kind: .debate)
-            }
-        }
-    }
+    // MARK: - Multi-Agent Orchestrator -> OfficeEngine+Pipelines.swift
 
     // MARK: - Self-Improvement Engine (Distill Lessons into MEMORY.md + Generate New OpenClaw SKILL.md)
+
+    enum AgentModelMutationTrigger: Sendable {
+        case userAction
+        case initialConfigRepair
+        case rebalance
+        case autoHealthSwitch
+        case turnFailover
+    }
+
+    /// Centralized state-machine gate eliminating automatic model thrashing on locked agents.
+    nonisolated static func canMutateAgentModel(
+        agent: OfficeAgent,
+        trigger: AgentModelMutationTrigger,
+        consecutiveFailures: Int = 0,
+        scoreGain: Double = 0,
+        now: Date = Date()
+    ) -> Bool {
+        switch trigger {
+        case .userAction, .initialConfigRepair:
+            return true
+        case .rebalance:
+            switch agent.modelSelectionMode {
+            case .locked, .lockedWithFallback:
+                return false
+            case .auto:
+                let cooldownPassed = agent.lastAutoSwitchAt.map { now.timeIntervalSince($0) >= 300 } ?? true
+                return consecutiveFailures >= 2 || (scoreGain >= 30.0 && cooldownPassed)
+            }
+        case .autoHealthSwitch, .turnFailover:
+            guard agent.modelSelectionMode == .auto else { return false }
+            let cooldownPassed = agent.lastAutoSwitchAt.map { now.timeIntervalSince($0) >= 300 } ?? true
+            return consecutiveFailures >= 2 && cooldownPassed
+        }
+    }
 
     func failoverCandidates(
         primaryProvider prov: APIProviderConfig,
         primaryModel model: String,
         agentFallbackModelIds: [String],
-        preferIdleOverBusy: Bool = true
+        preferIdleOverBusy: Bool = true,
+        modelSelectionMode: ModelSelectionMode = .lockedWithFallback
     ) -> [(provider: APIProviderConfig, model: String, isFallback: Bool)] {
+        if modelSelectionMode == .locked {
+            if prov.isEnabled && prov.isConfigured {
+                return [(provider: prov, model: model, isFallback: false)]
+            }
+            return [(provider: prov, model: model, isFallback: false)]
+        }
         var candidates: [(provider: APIProviderConfig, model: String, isFallback: Bool)] = []
         if prov.isEnabled && prov.isConfigured {
             if SwarmsRuntimeService.providerSupportsModel(prov, modelId: model) {
@@ -3982,7 +2761,7 @@ final class OfficeEngine: ObservableObject {
         }
         func isProvSaturated(_ c: (provider: APIProviderConfig, model: String, isFallback: Bool)) -> Bool {
             guard c.provider.kind == .evren else { return false }
-            return providerInFlightCount(c.provider.id) >= 3
+            return providerInFlightCount(c.provider.id) >= min(3, evrenMaxConcurrency)
         }
 
         let healthy = candidates.filter { !isCandCooled($0) }
@@ -4053,6 +2832,11 @@ final class OfficeEngine: ObservableObject {
 
         for idx in workingRoster.indices {
             let a = workingRoster[idx]
+            let lowerModel = a.modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if a.status.isBusy {
+                claimedModels.insert(lowerModel)
+                continue
+            }
             let currentProv = provider(for: a.providerId)
             let provHealthy = (currentProv?.isEnabled == true)
                 && (currentProv?.isConfigured == true)
@@ -4060,32 +2844,40 @@ final class OfficeEngine: ObservableObject {
                 && (providerStatuses[a.providerId]?.isOnline != false)
             let modelHealthy = !isModelInCooldown(providerId: a.providerId, modelId: a.modelId)
                 && (currentProv.map { SwarmsRuntimeService.providerSupportsModel($0, modelId: a.modelId) } ?? false)
-            let lowerModel = a.modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let isDuplicateModel = diversifyDuplicates
-                && !a.status.isBusy
                 && claimedModels.contains(lowerModel)
                 && claimedModels.count < totalHealthyChatModels
+            let failureStreak = modelMetrics[ModelRouteKey(providerId: a.providerId, modelId: a.modelId)]?.consecutiveErrors ?? 0
+            let decisionPreview = (!provHealthy || !modelHealthy || isDuplicateModel)
+                ? ModelRouter.selectModelForHire(
+                    name: a.name,
+                    title: a.title,
+                    systemPrompt: a.systemPrompt,
+                    requestedModel: "auto",
+                    providers: providers,
+                    existingAgents: workingRoster.enumerated().filter { $0.offset != idx }.map(\.element),
+                    providerStatuses: providerStatuses,
+                    providerCooldowns: providerCooldowns,
+                    modelMetrics: modelMetrics
+                )
+                : nil
 
-            guard !provHealthy || !modelHealthy || isDuplicateModel else {
+            guard let decision = decisionPreview,
+                  Self.canMutateAgentModel(
+                      agent: a,
+                      trigger: .rebalance,
+                      consecutiveFailures: max(failureStreak, (!provHealthy || !modelHealthy) ? 2 : 0),
+                      scoreGain: isDuplicateModel ? 35.0 : 40.0
+                  ) else {
                 claimedModels.insert(lowerModel)
                 continue
             }
 
-            let decision = ModelRouter.selectModelForHire(
-                name: a.name,
-                title: a.title,
-                systemPrompt: a.systemPrompt,
-                requestedModel: "auto",
-                providers: providers,
-                existingAgents: workingRoster.enumerated().filter { $0.offset != idx }.map(\.element),
-                providerStatuses: providerStatuses,
-                providerCooldowns: providerCooldowns,
-                modelMetrics: modelMetrics
-            )
             workingRoster[idx].providerId = decision.provider.id
             workingRoster[idx].modelId = decision.modelId
             workingRoster[idx].fallbackModelIds = decision.fallbackModelIds
             workingRoster[idx].agyConversationId = nil
+            workingRoster[idx].lastAutoSwitchAt = Date()
             claimedModels.insert(decision.modelId.lowercased())
             updatedCount += 1
             log(.info, source: a.name, "⚖️ Akıllı Dengeleme → \(decision.provider.name) / \(decision.modelId)")
@@ -4110,6 +2902,7 @@ final class OfficeEngine: ObservableObject {
         var lastError: Error = LLMClientError.emptyResponse
         for (idx, c) in candidates.enumerated() {
             try Task.checkCancellation()
+            beginModelInFlight(providerId: c.provider.id, modelId: c.model)
             do {
                 let res = try await LLMClient.shared.streamChat(
                     provider: c.provider,
@@ -4122,12 +2915,16 @@ final class OfficeEngine: ObservableObject {
                     allowLocalEdits: false,
                     onDelta: { _ in }
                 )
+                endModelInFlight(providerId: c.provider.id, modelId: c.model)
+                recordModelSuccess(providerId: c.provider.id, modelId: c.model, latencyMs: res.latencyMs)
                 if idx > 0 {
                     log(.warning, source: "Öz-Gelişim", "🔄 Devralma: \(c.provider.name) / \(res.resolvedModel)")
                 }
                 return res
             } catch {
+                endModelInFlight(providerId: c.provider.id, modelId: c.model)
                 if Task.isCancelled { throw error }
+                recordModelFailure(provider: c.provider, modelId: c.model, error: error)
                 lastError = error
                 log(.warning, source: "Öz-Gelişim", "\(c.provider.name) / \(c.model) hata: \(error.localizedDescription)")
             }
@@ -4213,7 +3010,7 @@ final class OfficeEngine: ObservableObject {
 
             GÖREV:
             1) Ekibin bir sonraki projede daha az hata yapması ve daha hızlı teslim etmesi için 3 somut iyileştirme kuralı çıkar.
-            \(createNewSkill ? "2) En alta tam şu formatta yeni bir OpenClaw yeteneği ekle: <new_skill slug=\"kisa-ad\" name=\"Skill Adı\" desc=\"Kısa açıklama\">Skill talimat gövdesi</new_skill>" : "")
+            \(createNewSkill ? "2) En alta tam şu formatta yeni bir OpenClaw yeteneği ekle: <new_skill slug=\"kisa-ad\" name=\"Skill Adı\" desc=\"Kısa açıklama\" triggers=\"anahtar1, anahtar2\">Skill talimat gövdesi</new_skill>" : "")
             """
 
             do {
@@ -4226,7 +3023,14 @@ final class OfficeEngine: ObservableObject {
                 )
                 try Task.checkCancellation()
                 let text = res.content
-                OpenClawWorkspaceService.appendLearnedLesson(String(text.prefix(420)).replacingOccurrences(of: "\n", with: " "), source: "Ekip Retrospektifi", openClawHome: self.openClawHomePath)
+                let cleanLessonText = text
+                    .replacingOccurrences(of: #"<new_skill[\s\S]*?</new_skill>"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                OpenClawWorkspaceService.appendLearnedLesson(
+                    cleanLessonText.isEmpty ? text : cleanLessonText,
+                    source: "Ekip Retrospektifi",
+                    openClawHome: self.openClawHomePath
+                )
                 self.recordDialogue(from: lead, toName: "Tüm Ekip", content: "🧠 Retrospektif tamamlandı ve MEMORY.md'ye kaydedildi.", kind: .retrospective)
                 self.lastPipelineOutputs.insert((lead.name, "Ekip Retrospektifi (Öz-Gelişim)", res.resolvedModel, text), at: 0)
 
@@ -4240,7 +3044,15 @@ final class OfficeEngine: ObservableObject {
                     let slug = Self.extractAttr("slug", from: attrs) ?? "evolved-skill-\(Int(Date().timeIntervalSince1970) % 1000)"
                     let name = Self.extractAttr("name", from: attrs) ?? "Geliştirilmiş Yetenek"
                     let desc = Self.extractAttr("desc", from: attrs) ?? "Ekip retrospektifinde otomatik oluşturuldu."
-                    if let savedPath = try? OpenClawWorkspaceService.saveEvolvedSkill(slug: slug, name: name, description: desc, body: body, openClawHome: self.openClawHomePath) {
+                    let parsedTriggers = Self.resolveSkillTriggers(rawAttr: Self.extractAttr("triggers", from: attrs), slug: slug, name: name, description: desc)
+                    if let savedPath = try? OpenClawWorkspaceService.saveEvolvedSkill(
+                        slug: slug,
+                        name: name,
+                        description: desc,
+                        body: body,
+                        openClawHome: self.openClawHomePath,
+                        triggers: parsedTriggers
+                    ) {
                         self.log(.evolve, source: "Yeni Skill", "Otomatik SKILL.md üretildi: \(savedPath)")
                         self.refreshWorkspaceAndSkills(enabledIds: Set(self.skills.filter { $0.isEnabled }.map { $0.id } + [slug]))
                     }
@@ -4257,15 +3069,39 @@ final class OfficeEngine: ObservableObject {
         }
     }
 
-    private static func isBuildOrTestCommand(_ text: String) -> Bool {
+    static func isBuildOrTestCommand(_ text: String) -> Bool {
         let lower = text.lowercased()
         let markers = [
-            "swift build", "swift test", "xcodebuild", "build_app.sh",
-            "npm run build", "npm test", "pnpm build", "pnpm test",
-            "cargo build", "cargo check", "cargo test", "pytest",
-            "python -m unittest", "tsc ", "make test"
+            "swift build", "swift test", "swift package test", "xcodebuild", "build_app.sh",
+            "npm run build", "npm test", "pnpm build", "pnpm test", "bun test",
+            "vitest", "jest", "cargo build", "cargo check", "cargo test",
+            "pytest", "py_compile", "unittest", "go test", "tsc ", "make test"
         ]
         return markers.contains(where: { lower.contains($0) })
+    }
+
+    nonisolated static func resolveSkillTriggers(rawAttr: String?, slug: String, name: String, description: String) -> [String] {
+        if let rawAttr, !rawAttr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let explicit = rawAttr
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { $0.count >= 2 }
+            if !explicit.isEmpty { return Array(explicit.prefix(6)) }
+        }
+        let stopWords: Set<String> = [
+            "icin", "için", "veya", "ile", "gibi", "daha", "olarak", "skill", "evolved",
+            "otomatik", "olusturuldu", "oluşturuldu", "yetenek", "ekip", "gorev", "görev", "this", "that", "with", "from"
+        ]
+        var seen: [String] = []
+        let tokens = "\(slug) \(name) \(description)"
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 4 && !stopWords.contains($0) }
+        for tok in tokens where !seen.contains(tok) {
+            seen.append(tok)
+            if seen.count >= 5 { break }
+        }
+        return seen
     }
 
     nonisolated static func extractAttr(_ key: String, from raw: String) -> String? {

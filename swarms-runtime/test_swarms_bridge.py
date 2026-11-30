@@ -31,7 +31,15 @@ class FakeLLM:
 
 class SwarmsBridgeTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._env_patch = patch.dict(
+            "os.environ",
+            {"SWARMS_AUTH_TOKEN_FILE": "/tmp/clawoffice-nonexistent-auth-token-for-unit-tests"},
+        )
+        self._env_patch.start()
         self.client = TestClient(sb.app)
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
 
     def test_health_and_types(self) -> None:
         r = self.client.get("/health")
@@ -557,6 +565,260 @@ class SwarmsBridgeTests(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 cli.run("check")
+
+    def test_resilient_llm_fast_fails_over_on_quota_and_429_without_retry_sleep(self) -> None:
+        sb.RUNTIME_TRACKER.clear()
+        try:
+            import time
+
+            telemetry = sb.SwarmTelemetryCollector()
+            spec = sb.AgentSpec(
+                name="KodAnalist",
+                title="Analist",
+                model_name="gemini-quota-hit",
+                provider=sb.ProviderSpec(
+                    kind="evren",
+                    name="EVREN",
+                    base_url="https://evren.example/v1",
+                    api_key="evren-key",
+                    model_name="gemini-quota-hit",
+                    fallback_models=["deepseek-v4.1-flash"],
+                ),
+                retry_policy={"max_retries": 3, "initial_delay": 2.0, "multiplier": 2.0},
+            )
+            llm = sb.ResilientSwarmsLLM(spec, telemetry=telemetry, retry_policy=spec.retry_policy)
+            calls = []
+
+            def quota_then_ok(self_llm, prov, model, task=None, messages=None):
+                calls.append(model)
+                if model == "gemini-quota-hit":
+                    raise RuntimeError("429 RESOURCE_EXHAUSTED: Individual quota reached")
+                return "Failover succeeded immediately"
+
+            t0 = time.monotonic()
+            with patch.object(sb.ResilientSwarmsLLM, "_call_http_provider", quota_then_ok):
+                out = llm.run("hello")
+            elapsed = time.monotonic() - t0
+
+            self.assertEqual(out, "Failover succeeded immediately")
+            self.assertEqual(calls, ["gemini-quota-hit", "deepseek-v4.1-flash"])
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(len(telemetry.events), 0)
+        finally:
+            sb.RUNTIME_TRACKER.clear()
+
+    def test_bridge_local_tools_anthropic_adapter_artifacts_and_stderr(self) -> None:
+        from pathlib import Path
+        import tempfile
+
+        sb.RUNTIME_TRACKER.clear()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td)
+                (ws / "sample.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+                # 1. Read-only blocks writes cleanly
+                blocked = sb._execute_bridge_local_tool("write_file", "new.txt|||hello", str(ws), False, None)
+                self.assertIn("Güvenlik engeli", blocked)
+
+                # 2. Traversal outside workspace rejected
+                escaped = sb._execute_bridge_local_tool("write_file", "../outside.txt|||bad", str(ws), True, None)
+                self.assertIn("Güvenlik engeli", escaped)
+
+                # 3. Tool ReAct loop executes patch_file, records edited_files & extracts Mermaid artifact
+                telemetry = sb.SwarmTelemetryCollector()
+                spec = sb.AgentSpec(
+                    name="Kod",
+                    title="Developer",
+                    model_name="claude-sonnet-4-6",
+                    provider=sb.ProviderSpec(
+                        kind="custom",
+                        name="Anthropic",
+                        base_url="https://api.anthropic.com/v1",
+                        api_key="test-key",
+                        auth_style="xApiKey",
+                        model_name="claude-sonnet-4-6",
+                    ),
+                )
+                self.assertTrue(sb._is_anthropic_provider(spec.provider))
+
+                llm = sb.ResilientSwarmsLLM(
+                    spec,
+                    workspace_path=str(ws),
+                    allow_local_edits=True,
+                    telemetry=telemetry,
+                )
+                turns = []
+
+                def scripted_http(self_llm, prov, model, task=None, messages=None):
+                    turns.append(len(turns))
+                    if len(turns) == 1:
+                        return '<tool name="patch_file">sample.py|||VALUE = 1|||VALUE = 99</tool>'
+                    return "Güncellendi.\n\n```mermaid\nflowchart LR\nA[Patch] --> B[Verified]\n```"
+
+                with patch.object(sb.ResilientSwarmsLLM, "_call_http_provider", scripted_http):
+                    out = llm.run("patch sample.py")
+
+                self.assertEqual((ws / "sample.py").read_text(encoding="utf-8"), "VALUE = 99\n")
+                self.assertEqual(telemetry.edited_files, ["sample.py"])
+                artifacts = sb._extract_bridge_artifacts([{"agent_name": "Kod", "output": out}], out)
+                self.assertEqual(len(artifacts), 1)
+                self.assertEqual(artifacts[0]["kind"], "mermaid")
+
+                # 4. AntigravityCLILLM stderr real pipe handles failure without AttributeError
+                cli = sb.AntigravityCLILLM(model_name="gemini", bin_hint="/usr/bin/false")
+                out_proc = __import__("io").StringIO("")
+                err_proc = __import__("io").StringIO("custom cli stderr msg")
+
+                class PipeProc:
+                    returncode = 1
+                    stdout = out_proc
+                    stderr = err_proc
+                    def poll(self):
+                        return 1
+                    def wait(self, timeout=None):
+                        return 1
+
+                with patch.object(sb, "resolve_agy_binary", return_value="/usr/bin/false"), patch.object(
+                    sb.subprocess, "Popen", return_value=PipeProc()
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        cli.run("fail test")
+                self.assertIn("custom cli stderr msg", str(ctx.exception))
+        finally:
+            sb.RUNTIME_TRACKER.clear()
+
+    def test_cloud_adapters_lock_mode_and_usage_usd(self) -> None:
+        p_claude = sb.ProviderSpec(kind="claude", name="Claude", base_url="https://api.anthropic.com/v1", api_key="sk-ant-x", model_name="claude-sonnet-4-6")
+        p_openai = sb.ProviderSpec(kind="openai", name="OpenAI", base_url="https://api.openai.com/v1", api_key="sk-x", model_name="gpt-5.4")
+        p_gemini = sb.ProviderSpec(kind="gemini", name="Gemini", base_url="https://generativelanguage.googleapis.com/v1beta", api_key="AIza-x", model_name="gemini-2.5-flash")
+        self.assertTrue(sb._is_anthropic_provider(p_claude))
+        self.assertTrue(sb._is_openai_responses_provider(p_openai))
+        self.assertTrue(sb._is_gemini_provider(p_gemini))
+
+        locked_spec = sb.AgentSpec(
+            name="Atlas",
+            model_name="claude-sonnet-4-6",
+            model_selection_mode="locked",
+            provider=p_claude,
+            fallback_provider=p_openai,
+            fallback_providers=[p_gemini],
+        )
+        cands = sb._provider_candidates_for_spec(locked_spec)
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0][1], "claude-sonnet-4-6")
+
+        # Cost estimator applies cached token discount and returns $0 for EVREN
+        self.assertEqual(sb.estimate_usage_usd("evren", "deepseek-v4.1-flash", 50000, 10000, 0), 0.0)
+        sonnet_usd = sb.estimate_usage_usd("claude", "claude-sonnet-4-6", 1_000_000, 0, 500_000)
+        self.assertAlmostEqual(sonnet_usd, 1.65, places=2)
+
+    def test_v8_ipc_contract_blackboard_rag_zdr_and_version(self) -> None:
+        self.assertEqual(sb.BRIDGE_VERSION, "2026.11.30.2")
+        p_or = sb.ProviderSpec(
+            kind="openRouter",
+            name="OpenRouter",
+            base_url="https://openrouter.ai/api/v1",
+            api_key="sk-or-test",
+            model_name="qwen/qwen3-coder",
+        )
+        req = sb.SwarmRunRequest(
+            task="Mimariyi özetle",
+            swarm_type="SequentialWorkflow",
+            max_loops=1,
+            blackboard_summary="Karar: JWT yerine kısa ömürlü token",
+            rag_snippets=["[corpus] SQLite WAL eşzamanlı okuma sağlar."],
+            budget_max_usd=1.25,
+            enable_zdr=True,
+            agents=[
+                sb.AgentSpec(
+                    name="Mimar",
+                    title="Yazılım Mimarı",
+                    model_name="qwen/qwen3-coder",
+                    provider=p_or,
+                )
+            ],
+        )
+        self.assertEqual(req.budget_max_usd, 1.25)
+        self.assertTrue(req.enable_zdr)
+
+        captured: dict = {}
+
+        class FakeMsg:
+            def __init__(self, content: str):
+                self.content = content
+
+        class FakeChoice:
+            def __init__(self, content: str):
+                self.message = FakeMsg(content)
+
+        class FakeUsage:
+            prompt_tokens = 120
+            completion_tokens = 45
+            cached_tokens = 20
+
+        class FakeResp:
+            choices = [FakeChoice("Özet tamamlandı.")]
+            usage = FakeUsage()
+
+        def fake_completion(**kwargs):
+            captured["kwargs"] = kwargs
+            return FakeResp()
+
+        import litellm
+
+        sb.RUNTIME_TRACKER.clear()
+        try:
+            run_state = sb.RunState(
+                run_id="r-v8-ipc",
+                swarm_type=req.swarm_type,
+                task_preview=req.task,
+                agent_names=["Mimar"],
+            )
+            with patch.object(litellm, "completion", side_effect=fake_completion):
+                used_type, final_out, steps = sb.run_swarm_sync(req, run_state)
+
+            self.assertEqual(used_type, "SequentialWorkflow")
+            self.assertIn("Özet tamamlandı.", final_out)
+            self.assertGreaterEqual(len(steps), 1)
+
+            msgs = captured["kwargs"].get("messages") or []
+            user_text = "\n".join(str(m.get("content", "")) for m in msgs)
+            self.assertIn("Karar: JWT yerine kısa ömürlü token", user_text)
+            self.assertIn("[KÜRASYONLU BİLGİ & RAG]:", user_text)
+            self.assertIn("SQLite WAL eşzamanlı okuma sağlar.", user_text)
+            self.assertIn("[GÖREV]:", user_text)
+            self.assertEqual(
+                captured["kwargs"].get("extra_body"),
+                {"provider": {"data_collection": "deny"}},
+            )
+        finally:
+            sb.RUNTIME_TRACKER.clear()
+
+    def test_budget_max_usd_halts_excessive_swarm_and_zdr_propagates_to_directors(self) -> None:
+        p_claude = sb.ProviderSpec(
+            kind="claude",
+            name="Claude",
+            base_url="https://api.anthropic.com/v1",
+            api_key="sk-ant-budget-test",
+            model_name="claude-sonnet-4-6",
+        )
+        telemetry = sb.SwarmTelemetryCollector(budget_max_usd=0.05, enable_zdr=True)
+        spec = sb.AgentSpec(
+            name="Kodcu",
+            title="Yazılımcı",
+            model_name="claude-sonnet-4-6",
+            provider=p_claude,
+        )
+        director_agent = sb.build_swarms_agent(spec, telemetry=telemetry)
+        self.assertTrue(getattr(director_agent.llm, "enable_zdr", False))
+
+        # 20k input ($0.06) exceeds budget_max_usd=0.05 and aborts the next Swarm call cleanly
+        telemetry.record_usage("claude", "claude-sonnet-4-6", input_tok=20_000, output_tok=500, cached_tok=0)
+        self.assertTrue(telemetry.is_budget_exceeded())
+        with self.assertRaises(sb.SwarmCancelledError) as ctx:
+            director_agent.llm.run("Devam et")
+        self.assertIn("BudgetGuard", str(ctx.exception))
 
 
 if __name__ == "__main__":

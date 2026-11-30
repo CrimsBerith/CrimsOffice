@@ -19,7 +19,7 @@ struct ConnectorsAndHubView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .indigo)
+            AmbientGlassBackdrop()
 
             HSplitView {
                 // Left Pane: Service Connectors & MCP Servers
@@ -28,8 +28,7 @@ struct ConnectorsAndHubView: View {
                         GlassSectionHeader(
                             title: "Connectorlar & MCP Sunucuları (\(engine.connectors.count))",
                             subtitle: "Hostinger API/MCP, GitHub, Cloudflare ve özel servisler Keychain korumasıyla bağlanır.",
-                            systemImage: "puzzlepiece.extension.fill",
-                            tint: .indigo
+                            systemImage: "puzzlepiece.extension.fill"
                         )
                         Spacer()
                         Button {
@@ -39,7 +38,7 @@ struct ConnectorsAndHubView: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                        .liquidGlassButton(prominent: true, tint: .indigo)
+                        .liquidGlassButton(prominent: true)
                     }
 
                     if !actionFeedback.isEmpty {
@@ -49,7 +48,7 @@ struct ConnectorsAndHubView: View {
                             Button("Temizle") { actionFeedback = "" }.controlSize(.small)
                         }
                         .padding(10)
-                        .liquidGlassCard(cornerRadius: 12, tint: .teal)
+                        .liquidGlassCard(cornerRadius: 12)
                     }
 
                     ScrollView {

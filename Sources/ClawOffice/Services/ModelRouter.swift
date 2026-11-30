@@ -20,6 +20,52 @@ struct ModelRuntimeMetrics: Sendable {
     }
 }
 
+extension ModelRouter {
+    /// Day-1 benchmark prior table per role specialty (additive quality score before empirical EWMA takes over).
+    static func day1PriorBonus(specialty: RoleSpecialty, modelId: String, providerKind: ProviderKind) -> (bonus: Double, expectedLatencyMs: Double) {
+        let lower = modelId.lowercased()
+        switch specialty {
+        case .architectureLead:
+            if lower.contains("claude") && (lower.contains("opus") || lower.contains("sonnet")) { return (18.0, 2600) }
+            if lower.contains("o3") || lower.contains("gpt-5") { return (16.0, 2800) }
+            if lower.contains("gemini-2.5-pro") || lower.contains("glm-5") { return (15.0, 2400) }
+        case .coding:
+            if lower.contains("codex") || lower.contains("claude-sonnet") || lower.contains("coder") { return (17.0, 1900) }
+            if lower.contains("deepseek") || lower.contains("gpt-5") { return (14.0, 2100) }
+        case .securityAuditQA:
+            if lower.contains("claude") || lower.contains("o3") || lower.contains("glm-5") { return (16.0, 2500) }
+        case .researchDocs:
+            if lower.contains("gemini-2.5-flash") || lower.contains("flash") || lower.contains("qwen") { return (14.0, 1100) }
+        case .uiuxDesign:
+            if lower.contains("claude-sonnet") || lower.contains("gemini-2.5") || lower.contains("gemma") || lower.contains("-vl") { return (14.0, 1800) }
+        case .devOpsDebug:
+            if lower.contains("flash") || lower.contains("coder") || lower.contains("gpt-4.1") { return (13.0, 1300) }
+        case .general:
+            if providerKind == .claude || providerKind == .openai || providerKind == .gemini { return (8.0, 1800) }
+        }
+        return (0.0, 2500)
+    }
+
+    static func computeEWMA(previous: Double, sample: Double, alpha: Double = 0.25) -> Double {
+        guard previous > 0 else { return max(0, sample) }
+        return alpha * max(0, sample) + (1.0 - alpha) * previous
+    }
+
+    static func calibrationKey(providerKind: ProviderKind, modelId: String, specialty: RoleSpecialty) -> String {
+        "\(providerKind.rawValue.lowercased())|\(modelId.lowercased())|\(specialty.rawValue)"
+    }
+
+    /// Implements v8.0 empirical router score: 0.45*Pass@1 + 0.25*ToolValidity + 0.15*CacheHitRate + 0.15*LatencyScore (0...40 bonus scale).
+    static func empiricalCalibrationScore(_ rec: EvalCalibrationRecord) -> Double {
+        let clampedPass = max(0.0, min(1.0, rec.passAt1))
+        let clampedTool = max(0.0, min(1.0, rec.toolValidity))
+        let clampedCache = max(0.0, min(1.0, rec.cacheHitRate))
+        let latencyScore = max(0.0, min(1.0, (6000.0 - rec.ewmaLatencyMs) / 5500.0))
+        let normalized = 0.45 * clampedPass + 0.25 * clampedTool + 0.15 * clampedCache + 0.15 * latencyScore
+        return normalized * 40.0
+    }
+}
+
 enum RoleSpecialty: String, Sendable {
     case architectureLead
     case coding
@@ -200,6 +246,33 @@ enum ModelRouter: Sendable {
         RoleSpecialty.classify(name: name, title: title, prompt: prompt).recommendedTemplateKeyword
     }
 
+    static func isVisionCapable(provider: APIProviderConfig, modelId: String) -> Bool {
+        let lower = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return provider.capabilities.supportsVision }
+
+        // Known text-only / code-only families must never receive binary image_url payloads
+        let textOnlyMarkers = ["deepseek", "qwen3-coder", "qwen-coder", "codestral", "devstral", "glm-5", "minimax", "gpt-oss", ":free", "/free"]
+        if textOnlyMarkers.contains(where: { lower.contains($0) }) {
+            return false
+        }
+
+        if lower.contains("-vl") || lower.contains("vl-") || lower.contains("vision")
+            || lower.contains("claude") || lower.contains("gemini")
+            || lower.contains("gpt-5") || lower.contains("gpt-4o") || lower.contains("gpt-4.1")
+            || lower.contains("gemma-4") || lower.contains("gemma-3")
+            || lower.contains("pixtral") || lower.contains("glm-4v") || lower.contains("multimodal") {
+            return true
+        }
+
+        // Aggregator gateways host mixed text + vision catalogs; unknown non-vision IDs default safe
+        switch provider.kind {
+        case .evren, .openRouter, .kilo:
+            return false
+        default:
+            return provider.capabilities.supportsVision
+        }
+    }
+
     static func selectModelForHire(
         name: String,
         title: String,
@@ -210,6 +283,8 @@ enum ModelRouter: Sendable {
         providerStatuses: [UUID: ProviderHealthStatus],
         providerCooldowns: [UUID: Date],
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
+        requiresVision: Bool = false,
+        evalCalibrations: [String: EvalCalibrationRecord] = [:],
         now: Date = Date()
     ) -> ModelSelectionDecision {
         let specialty = RoleSpecialty.classify(name: name, title: title, prompt: systemPrompt, hint: requestedModel)
@@ -247,6 +322,7 @@ enum ModelRouter: Sendable {
                 lowerPatterns: lowerPatterns,
                 lowerReq: lowerReq,
                 isAutoRequest: isAutoRequest,
+                requiresVision: requiresVision,
                 agentsPerModel: agentsPerModel,
                 busyAgentsPerModel: eval.busyAgentsPerModel,
                 agentsPerProvider: eval.agentsPerProvider,
@@ -254,6 +330,7 @@ enum ModelRouter: Sendable {
                 providerStatuses: providerStatuses,
                 providerCooldowns: providerCooldowns,
                 modelMetrics: modelMetrics,
+                evalCalibrations: evalCalibrations,
                 now: now
             )
         }
@@ -416,6 +493,7 @@ enum ModelRouter: Sendable {
         lowerPatterns: [String],
         lowerReq: String,
         isAutoRequest: Bool,
+        requiresVision: Bool = false,
         agentsPerModel: [String: Int],
         busyAgentsPerModel: [String: Int],
         agentsPerProvider: [UUID: Int],
@@ -423,6 +501,7 @@ enum ModelRouter: Sendable {
         providerStatuses: [UUID: ProviderHealthStatus],
         providerCooldowns: [UUID: Date],
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
+        evalCalibrations: [String: EvalCalibrationRecord] = [:],
         now: Date
     ) -> (score: Double, note: String) {
         let lowerM = m.lowercased()
@@ -454,10 +533,33 @@ enum ModelRouter: Sendable {
             }
         }
 
-        if p.kind == .evren || p.kind == .antigravityCLI { score += 8 }
+        if p.kind == .claude || p.kind == .openai || p.kind == .gemini { score += 10 }
+        else if p.kind == .evren || p.kind == .antigravityCLI { score += 8 }
         else if p.kind == .groq { score += 6 }
         else if lowerM.contains(":free") || lowerM.contains("/free") { score += 8 }
+
+        // Day-1 prior decays smoothly as empirical turn outcomes accumulate
+        let empiricalAttempts = (metrics?.successCount ?? 0) + (metrics?.consecutiveErrors ?? 0)
+        let priorWeight = max(0.25, 1.0 - Double(empiricalAttempts) * 0.15)
+        let day1 = day1PriorBonus(specialty: specialty, modelId: m, providerKind: p.kind)
+        if day1.bonus > 0 {
+            score += day1.bonus * priorWeight
+        }
+        if let cal = evalCalibrations[calibrationKey(providerKind: p.kind, modelId: m, specialty: specialty)] {
+            let calWeight = min(1.0, Double(max(1, cal.sampleCount)) / 5.0)
+            score += empiricalCalibrationScore(cal) * calWeight
+            if cal.passAt1 >= 0.85 { reasons.append("empirik kalibre") }
+        }
         if lowerM == "auto" || lowerM.hasSuffix("/auto") || lowerM == "openrouter/free" || lowerM == "kilo-auto/free" { score -= 10 }
+        if requiresVision {
+            if isVisionCapable(provider: p, modelId: m) {
+                score += 120
+                reasons.append("görüntü (vision)")
+            } else {
+                score -= 180
+                reasons.append("görüntü uyumsuz")
+            }
+        }
 
         if !isAutoRequest {
             if lowerM == lowerReq { score += 85; reasons.append("istenen model") }
@@ -491,9 +593,18 @@ enum ModelRouter: Sendable {
         if let mStat = metrics {
             if mStat.consecutiveErrors > 0 { score -= Double(mStat.consecutiveErrors) * 60.0 }
             if mStat.rateLimitCount > 0 { score -= Double(min(4, mStat.rateLimitCount)) * 25.0 }
+            let attempts = mStat.successCount + mStat.consecutiveErrors
+            if attempts > 0 {
+                let successRatio = Double(mStat.successCount) / Double(attempts)
+                score += (successRatio - 0.5) * 28.0
+                if mStat.successCount >= 3 && mStat.consecutiveErrors == 0 {
+                    score += 8.0
+                    reasons.append("yüksek güvenilirlik")
+                }
+            }
             if mStat.ewmaLatencyMs > 0 {
-                if mStat.ewmaLatencyMs < 2500 { score += 12 }
-                else if mStat.ewmaLatencyMs > 15_000 { score -= 24 }
+                let latencyDelta = max(-22.0, min(14.0, (7000.0 - mStat.ewmaLatencyMs) / 500.0))
+                score += latencyDelta
             }
         }
         if let lat = onlineStatus?.latencyMs, onlineStatus?.isOnline == true, lat > 0 {
@@ -514,6 +625,7 @@ enum ModelRouter: Sendable {
         providerCooldowns: [UUID: Date],
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
         limit: Int = 6,
+        evalCalibrations: [String: EvalCalibrationRecord] = [:],
         now: Date = Date()
     ) -> [ModelCandidateSuggestion] {
         let specialty = RoleSpecialty.classify(name: name, title: title, prompt: systemPrompt)
@@ -544,6 +656,7 @@ enum ModelRouter: Sendable {
                 providerStatuses: providerStatuses,
                 providerCooldowns: providerCooldowns,
                 modelMetrics: modelMetrics,
+                evalCalibrations: evalCalibrations,
                 now: now
             )
             return ModelCandidateSuggestion(provider: item.provider, modelId: item.model, score: res.score, note: res.note)

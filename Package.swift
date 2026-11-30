@@ -14,7 +14,8 @@ let package = Package(
             name: "ClawOffice",
             path: "Sources/ClawOffice",
             resources: [
-                .copy("Resources/avatars")
+                .copy("Resources/avatars"),
+                .copy("Resources/artifacts")
             ]
         ),
         .testTarget(

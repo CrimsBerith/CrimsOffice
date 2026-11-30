@@ -73,7 +73,7 @@ import uvicorn  # noqa: E402
 
 
 STARTED_AT = time.time()
-BRIDGE_VERSION = "2026.11.26.2"
+BRIDGE_VERSION = "2026.11.30.2"
 MAX_RUN_HISTORY = 50
 DEFAULT_HOST = os.environ.get("SWARMS_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("SWARMS_PORT", "8765"))
@@ -109,7 +109,11 @@ class RuntimeLoadTracker:
     def provider_concurrency_limit(prov: ProviderSpec) -> int:
         # Leave 1 slot headroom under EVREN's 4-concurrent account limit for interactive UI turns
         if prov.kind == "evren":
-            return 3
+            raw_limit = os.environ.get("EVREN_SWARM_CONCURRENCY", "3").strip()
+            try:
+                return max(1, min(4, int(raw_limit)))
+            except ValueError:
+                return 3
         if prov.kind == "antigravityCLI":
             return 2
         return 4
@@ -271,16 +275,40 @@ RUNTIME_TRACKER = RuntimeLoadTracker()
 class SwarmTelemetryCollector:
     """Records per-run successes and failures to feed cooldown state back to Swift."""
 
-    def __init__(self) -> None:
+    def __init__(self, budget_max_usd: float = 0.0, enable_zdr: bool = False) -> None:
         import threading
         self._lock = threading.Lock()
         self.failed_candidates: List[Dict[str, Any]] = []
         self.used_routes: List[Dict[str, Any]] = []
         self.events: List[str] = []
+        self.edited_files: List[str] = []
+        self.budget_max_usd: float = max(0.0, float(budget_max_usd or 0.0))
+        self.enable_zdr: bool = bool(enable_zdr)
+        self.total_usage_usd: float = 0.0
+        self.total_cached_tokens: int = 0
+
+    def record_usage(self, prov_kind: str, model: str, input_tok: int, output_tok: int, cached_tok: int = 0) -> float:
+        delta = estimate_usage_usd(prov_kind, model, input_tok, output_tok, cached_tok)
+        with self._lock:
+            self.total_usage_usd += delta
+            self.total_cached_tokens += max(0, int(cached_tok or 0))
+            return self.total_usage_usd
+
+    def is_budget_exceeded(self) -> bool:
+        with self._lock:
+            return self.budget_max_usd > 0.0 and self.total_usage_usd >= self.budget_max_usd
 
     def log_event(self, message: str) -> None:
         with self._lock:
             self.events.append(message[:240])
+
+    def record_edited_file(self, rel_path: str) -> None:
+        clean = (rel_path or "").strip()
+        if not clean:
+            return
+        with self._lock:
+            if clean not in self.edited_files:
+                self.edited_files.append(clean)
 
     def record_failure(self, prov: ProviderSpec, model: str, error: str, is_fatal: bool) -> None:
         with self._lock:
@@ -410,6 +438,8 @@ class AgentSpec(BaseModel):
     model_name: str = "deepseek-v4.1-flash"
     temperature: float = 0.25
     role: str = "worker"
+    model_selection_mode: str = "lockedWithFallback"
+    enable_local_tools: bool = True
     provider: ProviderSpec = Field(default_factory=ProviderSpec)
     fallback_provider: Optional[ProviderSpec] = None
     fallback_providers: List[ProviderSpec] = Field(default_factory=list)
@@ -428,6 +458,10 @@ class SwarmRunRequest(BaseModel):
     agents: List[AgentSpec] = Field(default_factory=list)
     director: Optional[AgentSpec] = None
     retry_policy: Optional[Dict[str, Any]] = None
+    blackboard_summary: str = ""
+    rag_snippets: List[str] = Field(default_factory=list)
+    budget_max_usd: float = 0.50
+    enable_zdr: bool = False
 
 
 @dataclass
@@ -446,6 +480,8 @@ class RunState:
     error: Optional[str] = None
     cancelled: bool = False
     telemetry: Optional[SwarmTelemetryCollector] = None
+    usage_usd: float = 0.0
+    total_cached_tokens: int = 0
 
     def __post_init__(self) -> None:
         import threading
@@ -578,6 +614,8 @@ class AntigravityCLILLM:
         ]
         existing_path = env.get("PATH", "")
         env["PATH"] = ":".join(extra_paths + ([existing_path] if existing_path else []))
+        import threading
+
         proc = subprocess.Popen(
             args,
             cwd=self.cwd,
@@ -587,6 +625,30 @@ class AntigravityCLILLM:
             stderr=subprocess.PIPE,
             text=True,
         )
+        stdout_buf: List[str] = []
+        stderr_buf: List[str] = []
+        has_pipes = getattr(proc, "stdout", None) is not None or getattr(proc, "stderr", None) is not None
+
+        def _drain_pipe(pipe: Any, target: List[str]) -> None:
+            if pipe is None:
+                return
+            try:
+                target.append(pipe.read() or "")
+            except Exception:
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+
+        t_out = threading.Thread(target=_drain_pipe, args=(getattr(proc, "stdout", None), stdout_buf), daemon=True) if has_pipes else None
+        t_err = threading.Thread(target=_drain_pipe, args=(getattr(proc, "stderr", None), stderr_buf), daemon=True) if has_pipes else None
+        if t_out:
+            t_out.start()
+        if t_err:
+            t_err.start()
+
         deadline = time.time() + float(max(5, self.timeout_seconds))
         while proc.poll() is None:
             if self.cancel_check and self.cancel_check():
@@ -595,6 +657,10 @@ class AntigravityCLILLM:
                     proc.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                if t_out:
+                    t_out.join(timeout=1.0)
+                if t_err:
+                    t_err.join(timeout=1.0)
                 raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
             if time.time() >= deadline:
                 proc.terminate()
@@ -602,9 +668,23 @@ class AntigravityCLILLM:
                     proc.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                if t_out:
+                    t_out.join(timeout=1.0)
+                if t_err:
+                    t_err.join(timeout=1.0)
                 raise TimeoutError(f"Antigravity CLI zaman aşımı ({self.timeout_seconds}s)")
             time.sleep(0.1)
-        out_str, err_str = proc.communicate()
+        if has_pipes:
+            if hasattr(proc, "wait"):
+                proc.wait(timeout=2.0)
+            if t_out:
+                t_out.join(timeout=2.0)
+            if t_err:
+                t_err.join(timeout=2.0)
+            out_str = "".join(stdout_buf)
+            err_str = "".join(stderr_buf)
+        else:
+            out_str, err_str = proc.communicate()
         stdout = (out_str or "").strip()
         if stdout:
             for line in reversed(stdout.splitlines()):
@@ -640,7 +720,7 @@ class AntigravityCLILLM:
                         raise RuntimeError("Antigravity CLI boş yanıt döndürdü.")
             if proc.returncode == 0:
                 return stdout
-        err = (proc.stderr or "").strip() or f"agy çıkış kodu {proc.returncode}"
+        err = (err_str or "").strip() or f"agy çıkış kodu {proc.returncode}"
         raise RuntimeError(err[:400])
 
     def __call__(self, task: Optional[str] = None, **kwargs: Any) -> str:
@@ -717,6 +797,19 @@ def _is_provider_fatal_error(exc: Exception) -> bool:
     return any(m in low for m in markers)
 
 
+def _is_non_retryable_model_error(exc: Exception) -> bool:
+    """Returns True when retrying the exact same model wastes latency/backoff instead of failing over."""
+    low = str(exc).lower()
+    markers = (
+        "429", "resource_exhausted", "individual quota reached", "quota",
+        "rate limit", "ratelimiterror", "too many requests",
+        "400", "404", "model_not_found", "not found", "invalid model",
+        "boş içerik döndürdü", "boş choices yanıtı", "boş çıktı döndürdü",
+        "context length", "maximum context", "token limit",
+    )
+    return any(m in low for m in markers)
+
+
 def _strip_think_tags(text: str) -> str:
     """Removes inline <think>...</think> blocks so reasoning-only outputs are caught cleanly."""
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
@@ -746,6 +839,8 @@ def _provider_candidates_for_spec(spec: AgentSpec) -> List[Tuple[ProviderSpec, s
     primary = spec.provider
     primary_model = (spec.model_name or primary.model_name or "deepseek-v4.1-flash").strip()
     add_candidate(primary, primary_model)
+    if getattr(spec, "model_selection_mode", "lockedWithFallback") == "locked":
+        return candidates
     for m in primary.fallback_models:
         add_candidate(primary, m)
 
@@ -762,6 +857,214 @@ def _provider_candidates_for_spec(spec: AgentSpec) -> List[Tuple[ProviderSpec, s
             add_candidate(fb_prov, m)
 
     return candidates
+
+
+import threading as _bridge_threading
+
+_FILE_LOCKS_GUARD = _bridge_threading.Lock()
+WORKSPACE_FILE_LOCKS: Dict[str, _bridge_threading.Lock] = {}
+
+
+def _get_file_lock(canonical_path: str) -> _bridge_threading.Lock:
+    with _FILE_LOCKS_GUARD:
+        lk = WORKSPACE_FILE_LOCKS.get(canonical_path)
+        if lk is None:
+            lk = _bridge_threading.Lock()
+            WORKSPACE_FILE_LOCKS[canonical_path] = lk
+        return lk
+
+
+def _safe_resolve_workspace_path(workspace_path: str, rel_path: str) -> Optional[Path]:
+    clean_ws = (workspace_path or "").strip()
+    clean_rel = (rel_path or "").strip()
+    if not clean_ws or not clean_rel or clean_rel.startswith("/"):
+        return None
+    try:
+        ws_root = Path(clean_ws).resolve()
+        candidate = (ws_root / clean_rel).resolve()
+        if candidate == ws_root or candidate.is_relative_to(ws_root):
+            return candidate
+    except Exception:
+        return None
+    return None
+
+
+def _strip_fences_for_tool_scan(raw: str) -> str:
+    out_lines: List[str] = []
+    in_fence = False
+    for ln in raw.splitlines():
+        st = ln.lstrip()
+        if st.startswith("```") or st.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
+def _extract_bridge_tool_calls(text: str) -> List[Tuple[str, str]]:
+    scannable = _strip_fences_for_tool_scan(text)
+    calls: List[Tuple[str, str]] = []
+    for m in re.finditer(r'<tool\s+name="([a-zA-Z0-9_-]+)"[^>]*>(.*?)</tool>', scannable, flags=re.DOTALL):
+        name = m.group(1).strip().lower()
+        arg = m.group(2).strip()
+        if name:
+            calls.append((name, arg))
+    return calls
+
+
+def _strip_bridge_tool_tags(text: str) -> str:
+    cleaned = re.sub(r'<tool\s+name="[a-zA-Z0-9_-]+"[^>]*>.*?</tool>', "", text, flags=re.DOTALL)
+    return cleaned.strip()
+
+
+def _execute_bridge_local_tool(
+    name: str,
+    argument: str,
+    workspace_path: str,
+    allow_local_edits: bool,
+    telemetry: Optional[SwarmTelemetryCollector],
+) -> str:
+    ws_root = Path(workspace_path).resolve()
+    if name == "list_dir":
+        sub = argument.strip() or "."
+        target = ws_root if sub == "." else _safe_resolve_workspace_path(workspace_path, sub)
+        if target is None or not target.is_dir():
+            return f"Hata: Geçersiz dizin yolu: {sub}"
+        items = sorted(p.name + ("/" if p.is_dir() else "") for p in target.iterdir() if not p.name.startswith("."))
+        return "\n".join(items[:120]) or "(boş dizin)"
+
+    if name == "read_file":
+        parts = argument.split("|||")
+        target = _safe_resolve_workspace_path(workspace_path, parts[0])
+        if target is None or not target.is_file():
+            return f"Hata: Dosya bulunamadı veya yetkisiz yol: {parts[0]}"
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        start = int(parts[1]) if len(parts) > 1 and parts[1].strip().isdigit() else 1
+        end = int(parts[2]) if len(parts) > 2 and parts[2].strip().isdigit() else min(len(lines), start + 199)
+        s_idx = max(0, start - 1)
+        e_idx = min(len(lines), end)
+        return "\n".join(f"{i + 1}: {lines[i]}" for i in range(s_idx, e_idx))[:12000]
+
+    if name == "search_code":
+        query = argument.strip()
+        if not query:
+            return "Hata: Boş arama sorgusu."
+        hits: List[str] = []
+        for p in ws_root.rglob("*"):
+            if not p.is_file() or any(part.startswith(".") for part in p.relative_to(ws_root).parts):
+                continue
+            if p.stat().st_size > 1_000_000:
+                continue
+            try:
+                content = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for idx, ln in enumerate(content.splitlines(), start=1):
+                if query.lower() in ln.lower():
+                    hits.append(f"{p.relative_to(ws_root)}:{idx}: {ln.strip()[:140]}")
+                    if len(hits) >= 40:
+                        return "\n".join(hits)
+        return "\n".join(hits) or "Eşleşme bulunamadı."
+
+    if name in ("write_file", "patch_file"):
+        if not allow_local_edits:
+            return "Güvenlik engeli: Dosya yazma izni kapalı."
+        parts = argument.split("|||")
+        rel = parts[0].strip()
+        target = _safe_resolve_workspace_path(workspace_path, rel)
+        if target is None or target == ws_root:
+            return f"Güvenlik engeli: Geçersiz hedef yolu: {rel}"
+        lk = _get_file_lock(str(target))
+        with lk:
+            if name == "write_file":
+                if len(parts) < 2:
+                    return "Hata: write_file formatı `yol|||icerik` olmalı."
+                content = "|||".join(parts[1:])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            else:
+                if len(parts) < 3 or not target.is_file():
+                    return "Hata: patch_file hedefi yok veya format `yol|||eski|||yeni` değil."
+                old_txt = parts[1]
+                new_txt = "|||".join(parts[2:])
+                cur = target.read_text(encoding="utf-8")
+                if old_txt not in cur:
+                    return f"Hata: `{rel}` içinde eşleşen eski blok bulunamadı."
+                target.write_text(cur.replace(old_txt, new_txt, 1), encoding="utf-8")
+        if telemetry is not None:
+            telemetry.record_edited_file(rel)
+        return f"Başarılı: `{rel}` güncellendi."
+
+    return f"Swarms bridge yerel araç `{name}` desteklemiyor."
+
+
+def _is_anthropic_provider(prov: ProviderSpec) -> bool:
+    low_url = (prov.base_url or "").lower()
+    low_name = (prov.name or "").lower()
+    return prov.kind in ("claude", "anthropic") or "anthropic.com" in low_url or (prov.auth_style == "xApiKey" and "claude" in low_name)
+
+
+def _is_openai_responses_provider(prov: ProviderSpec) -> bool:
+    low_url = (prov.base_url or "").lower()
+    return prov.kind == "openai" or "api.openai.com" in low_url
+
+
+def _is_gemini_provider(prov: ProviderSpec) -> bool:
+    low_url = (prov.base_url or "").lower()
+    return prov.kind == "gemini" or "generativelanguage.googleapis.com" in low_url
+
+
+_DEFAULT_MODEL_RATES_USD_PER_M: List[Tuple[str, float, float, float]] = [
+    (":free", 0.0, 0.0, 1.0),
+    ("claude-opus", 15.0, 75.0, 0.10),
+    ("claude-sonnet", 3.0, 15.0, 0.10),
+    ("claude-haiku", 0.80, 4.0, 0.10),
+    ("gpt-5", 1.75, 7.0, 0.25),
+    ("gpt-4o-mini", 0.15, 0.60, 0.50),
+    ("gpt-4o", 2.50, 10.0, 0.50),
+    ("gemini-2.5-pro", 1.25, 10.0, 0.25),
+    ("gemini-2.5-flash", 0.15, 0.60, 0.25),
+    ("deepseek", 0.27, 1.10, 0.25),
+]
+
+
+def estimate_usage_usd(prov_kind: str, model: str, input_tok: int, output_tok: int, cached_tok: int = 0) -> float:
+    if prov_kind in ("evren", "antigravityCLI"):
+        return 0.0
+    low = (model or "").lower()
+    in_rate, out_rate, cache_mult = 1.0, 4.0, 0.5
+    for pat, ir, orate, cm in _DEFAULT_MODEL_RATES_USD_PER_M:
+        if pat in low:
+            in_rate, out_rate, cache_mult = ir, orate, cm
+            break
+    clamped_cached = min(max(0, cached_tok), max(0, input_tok))
+    uncached = max(0, input_tok - clamped_cached)
+    return round(
+        (uncached / 1_000_000.0) * in_rate
+        + (clamped_cached / 1_000_000.0) * in_rate * cache_mult
+        + (max(0, output_tok) / 1_000_000.0) * out_rate,
+        6,
+    )
+
+
+def _extract_bridge_artifacts(steps: List[Dict[str, Any]], final_output: str) -> List[Dict[str, str]]:
+    supported = {"mermaid", "mmd", "html", "htm", "svg", "chart", "echarts"}
+    collected: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    sources: List[Tuple[str, str]] = [(str(s.get("agent_name", "Swarms")), str(s.get("output", ""))) for s in steps]
+    if final_output:
+        sources.append(("Swarms", final_output))
+    for agent_name, text in sources:
+        for m in re.finditer(r"```([a-zA-Z0-9_-]+)\s*\n(.*?)\n```", text, flags=re.DOTALL):
+            lang = m.group(1).strip().lower()
+            body = m.group(2).strip()
+            if lang not in supported or len(body) < 18 or body in seen:
+                continue
+            seen.add(body)
+            norm_kind = "mermaid" if lang in ("mermaid", "mmd") else ("chart" if lang in ("chart", "echarts") else ("svg" if lang == "svg" else "html"))
+            collected.append({"kind": norm_kind, "source": body, "agent_name": agent_name})
+    return collected
 
 
 class ResilientSwarmsLLM:
@@ -784,6 +1087,7 @@ class ResilientSwarmsLLM:
         self.telemetry = telemetry
         self.cancel_check = cancel_check
         self.retry_policy = retry_policy or {"max_attempts": 1, "initial_delay": 1, "multiplier": 2}
+        self.enable_zdr = bool(getattr(telemetry, "enable_zdr", False))
         self.candidates = _provider_candidates_for_spec(spec)
         self.model_name = (
             self.candidates[0][1]
@@ -800,6 +1104,22 @@ class ResilientSwarmsLLM:
             "total_tokens": 0,
         }
         self.usage_hook = None
+
+    def _record_usage(self, prov: ProviderSpec, model: str, in_tok: int, out_tok: int, cache_tok: int = 0) -> None:
+        self.usage["input_tokens"] += in_tok
+        self.usage["output_tokens"] += out_tok
+        self.usage["cached_tokens"] += cache_tok
+        self.usage["total_tokens"] += in_tok + out_tok
+        if self.telemetry is not None:
+            self.telemetry.record_usage(prov.kind, model, in_tok, out_tok, cache_tok)
+
+    def _abort_if_stopped_or_over_budget(self) -> None:
+        if self.cancel_check and self.cancel_check():
+            raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
+        if self.telemetry is not None and self.telemetry.is_budget_exceeded():
+            raise SwarmCancelledError(
+                f"BudgetGuard sınırı aşıldı (${self.telemetry.total_usage_usd:.4f} >= ${self.telemetry.budget_max_usd:.2f})."
+            )
 
     def _call_http_provider(
         self,
@@ -832,6 +1152,174 @@ class ResilientSwarmsLLM:
         headers = build_extra_headers(prov)
         temp = max(0.0, min(2.0, float(self.spec.temperature)))
 
+        if _is_anthropic_provider(prov):
+            import urllib.request
+            import urllib.error
+
+            anth_msgs: List[Dict[str, str]] = []
+            for cm in chat_messages:
+                if cm["role"] == "system":
+                    continue
+                r = "assistant" if cm["role"] == "assistant" else "user"
+                if anth_msgs and anth_msgs[-1]["role"] == r:
+                    anth_msgs[-1]["content"] += "\n\n" + cm["content"]
+                else:
+                    anth_msgs.append({"role": r, "content": cm["content"]})
+            if not anth_msgs or anth_msgs[0]["role"] == "assistant":
+                anth_msgs.insert(0, {"role": "user", "content": "."})
+            system_val: Any = (
+                [{"type": "text", "text": sys_prompt, "cache_control": {"type": "ephemeral"}}]
+                if len(sys_prompt) > 1024
+                else sys_prompt
+            )
+            payload_obj: Dict[str, Any] = {
+                "model": model,
+                "max_tokens": 8192,
+                "temperature": temp,
+                "system": system_val,
+                "messages": anth_msgs,
+            }
+            req_headers = {
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "anthropic-beta": "prompt-caching-2024-07-31",
+            }
+            req_url = f"{base_url}/messages" if base_url.endswith("/v1") else f"{base_url}/v1/messages"
+            http_req = urllib.request.Request(
+                req_url,
+                data=json.dumps(payload_obj).encode("utf-8"),
+                headers=req_headers,
+                method="POST",
+            )
+            timeout_val = float(prov.timeout_seconds or self.timeout_seconds or 55)
+            with urllib.request.urlopen(http_req, timeout=timeout_val) as resp:
+                body_obj = json.loads(resp.read().decode("utf-8"))
+            if body_obj.get("type") == "error" or body_obj.get("error"):
+                raise RuntimeError(f"{prov.name}/{model}: Anthropic hata: {body_obj.get('error')}")
+            text_parts = [
+                str(b.get("text", ""))
+                for b in (body_obj.get("content") or [])
+                if isinstance(b, dict) and b.get("type") == "text" and b.get("text")
+            ]
+            cleaned = _strip_think_tags("\n".join(text_parts))
+            if not cleaned:
+                raise RuntimeError(f"{prov.name}/{model}: Anthropic boş içerik döndürdü")
+            u_obj = body_obj.get("usage") or {}
+            self._record_usage(
+                prov,
+                model,
+                int(u_obj.get("input_tokens") or 0),
+                int(u_obj.get("output_tokens") or 0),
+                int(u_obj.get("cache_read_input_tokens") or 0),
+            )
+            return cleaned
+
+        if _is_openai_responses_provider(prov):
+            import urllib.request
+
+            oai_inputs: List[Dict[str, Any]] = []
+            for cm in chat_messages:
+                if cm["role"] == "system":
+                    continue
+                role = "assistant" if cm["role"] == "assistant" else "user"
+                t_type = "output_text" if role == "assistant" else "input_text"
+                oai_inputs.append({"role": role, "content": [{"type": t_type, "text": cm["content"]}]})
+            if not oai_inputs:
+                oai_inputs.append({"role": "user", "content": [{"type": "input_text", "text": "."}]})
+            low_m = model.lower()
+            is_o = low_m.startswith(("o1", "o3", "o4"))
+            payload_obj: Dict[str, Any] = {
+                "model": model,
+                "instructions": sys_prompt,
+                "input": oai_inputs,
+                "store": False,
+                "max_output_tokens": 8192,
+            }
+            if not is_o:
+                payload_obj["temperature"] = temp
+            req_url = f"{base_url}/responses" if base_url.endswith("/v1") else f"{base_url}/v1/responses"
+            http_req = urllib.request.Request(
+                req_url,
+                data=json.dumps(payload_obj).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            timeout_val = float(prov.timeout_seconds or self.timeout_seconds or 55)
+            with urllib.request.urlopen(http_req, timeout=timeout_val) as resp:
+                body_obj = json.loads(resp.read().decode("utf-8"))
+            if body_obj.get("error"):
+                raise RuntimeError(f"{prov.name}/{model}: OpenAI hata: {body_obj.get('error')}")
+            texts: List[str] = []
+            for item in (body_obj.get("output") or []):
+                if isinstance(item, dict) and item.get("type") == "message":
+                    for part in (item.get("content") or []):
+                        if isinstance(part, dict) and part.get("type") == "output_text" and part.get("text"):
+                            texts.append(str(part["text"]))
+            if not texts and body_obj.get("output_text"):
+                texts.append(str(body_obj["output_text"]))
+            cleaned = _strip_think_tags("\n".join(texts))
+            if not cleaned:
+                raise RuntimeError(f"{prov.name}/{model}: OpenAI Responses boş içerik döndürdü")
+            u_obj = body_obj.get("usage") or {}
+            self._record_usage(
+                prov,
+                model,
+                int(u_obj.get("input_tokens") or 0),
+                int(u_obj.get("output_tokens") or 0),
+                int((u_obj.get("input_tokens_details") or {}).get("cached_tokens") or 0),
+            )
+            return cleaned
+
+        if _is_gemini_provider(prov):
+            import urllib.request
+
+            g_contents: List[Dict[str, Any]] = []
+            for cm in chat_messages:
+                if cm["role"] == "system":
+                    continue
+                role = "model" if cm["role"] == "assistant" else "user"
+                g_contents.append({"role": role, "parts": [{"text": cm["content"]}]})
+            if not g_contents:
+                g_contents.append({"role": "user", "parts": [{"text": "."}]})
+            clean_m = model[len("models/"):] if model.startswith("models/") else model
+            payload_obj = {
+                "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                "contents": g_contents,
+                "generationConfig": {"temperature": temp, "maxOutputTokens": 8192},
+            }
+            req_url = f"{base_url}/models/{clean_m}:generateContent"
+            http_req = urllib.request.Request(
+                req_url,
+                data=json.dumps(payload_obj).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
+            timeout_val = float(prov.timeout_seconds or self.timeout_seconds or 55)
+            with urllib.request.urlopen(http_req, timeout=timeout_val) as resp:
+                body_obj = json.loads(resp.read().decode("utf-8"))
+            if body_obj.get("error"):
+                raise RuntimeError(f"{prov.name}/{model}: Gemini hata: {body_obj.get('error')}")
+            cands = body_obj.get("candidates") or []
+            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+            texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
+            cleaned = _strip_think_tags("\n".join(texts))
+            if not cleaned:
+                raise RuntimeError(f"{prov.name}/{model}: Gemini boş içerik döndürdü")
+            um = body_obj.get("usageMetadata") or {}
+            self._record_usage(
+                prov,
+                model,
+                int(um.get("promptTokenCount") or 0),
+                int(um.get("candidatesTokenCount") or 0),
+                int(um.get("cachedContentTokenCount") or 0),
+            )
+            return cleaned
+
+        extra_kwargs: Dict[str, Any] = {}
+        if self.enable_zdr and "openrouter" in base_url.lower():
+            extra_kwargs["extra_body"] = {"provider": {"data_collection": "deny"}}
+
         resp = litellm.completion(
             model=model,
             messages=chat_messages,
@@ -840,10 +1328,11 @@ class ResilientSwarmsLLM:
             api_key=api_key,
             extra_headers=headers or None,
             temperature=temp,
-            max_tokens=4096,
+            max_tokens=8192,
             timeout=prov.timeout_seconds or self.timeout_seconds,
             drop_params=True,
             num_retries=0,
+            **extra_kwargs,
         )
         choices = getattr(resp, "choices", None) or []
         if not choices:
@@ -856,12 +1345,49 @@ class ResilientSwarmsLLM:
 
         usage_obj = getattr(resp, "usage", None)
         if usage_obj is not None:
-            in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
-            out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
-            self.usage["input_tokens"] += in_tok
-            self.usage["output_tokens"] += out_tok
-            self.usage["total_tokens"] += in_tok + out_tok
+            p_details = getattr(usage_obj, "prompt_tokens_details", None)
+            self._record_usage(
+                prov,
+                model,
+                int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                int((getattr(p_details, "cached_tokens", 0) if p_details is not None else 0) or 0),
+            )
         return cleaned
+
+    def _call_http_with_workspace_tools(
+        self,
+        prov: ProviderSpec,
+        model: str,
+        task: Optional[str],
+        messages: Optional[List[Dict[str, Any]]],
+    ) -> str:
+        ws = (self.workspace_path or "").strip()
+        working_msgs = list(messages or [])
+        if task and str(task).strip():
+            if not working_msgs or str(working_msgs[-1].get("content", "")).strip() != str(task).strip():
+                working_msgs.append({"role": "user", "content": str(task).strip()})
+
+        out = self._call_http_provider(prov, model, task=None if working_msgs else task, messages=working_msgs)
+        if not getattr(self.spec, "enable_local_tools", True) or not ws or not os.path.isdir(ws):
+            return out
+
+        for _loop in range(4):
+            calls = _extract_bridge_tool_calls(out)
+            if not calls:
+                return out
+            tool_outputs: List[str] = []
+            for t_name, t_arg in calls[:6]:
+                self._abort_if_stopped_or_over_budget()
+                res_txt = _execute_bridge_local_tool(t_name, t_arg, ws, self.allow_local_edits, self.telemetry)
+                tool_outputs.append(f"[{t_name}]:\n{res_txt}")
+            self._abort_if_stopped_or_over_budget()
+            working_msgs.append({"role": "assistant", "content": out})
+            working_msgs.append({"role": "user", "content": "[YEREL ARAÇ ÇIKTILARI]:\n" + "\n\n".join(tool_outputs) + "\n\nŞimdi bulgulara göre nihai yanıtını ver veya gereken sıradaki aracı çağır."})
+            out = self._call_http_provider(prov, model, task=None, messages=working_msgs)
+
+        cleaned_final = _strip_bridge_tool_tags(out)
+        return cleaned_final or out
 
     def run(
         self,
@@ -885,8 +1411,7 @@ class ResilientSwarmsLLM:
         multiplier = max(1.0, float(policy.get("multiplier", 2.0) or 2.0))
 
         for idx, (prov, model) in enumerate(ordered):
-            if self.cancel_check and self.cancel_check():
-                raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
+            self._abort_if_stopped_or_over_budget()
             prov_key = (prov.kind, prov.base_url.strip().rstrip("/"))
             if prov_key in failed_providers:
                 continue
@@ -910,8 +1435,7 @@ class ResilientSwarmsLLM:
             current_delay = initial_delay
             try:
                 for attempt in range(max_attempts):
-                    if self.cancel_check and self.cancel_check():
-                        raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
+                    self._abort_if_stopped_or_over_budget()
                     try:
                         if prov.kind == "antigravityCLI":
                             cli = AntigravityCLILLM(
@@ -927,7 +1451,7 @@ class ResilientSwarmsLLM:
                             if not out:
                                 raise RuntimeError("Antigravity CLI boş çıktı döndürdü")
                         else:
-                            out = self._call_http_provider(prov, model, task=task, messages=messages)
+                            out = self._call_http_with_workspace_tools(prov, model, task=task, messages=messages)
 
                         if out:
                             RUNTIME_TRACKER.mark_success(prov, model)
@@ -942,7 +1466,7 @@ class ResilientSwarmsLLM:
                         raise
                     except Exception as exc:
                         is_fatal = RUNTIME_TRACKER.mark_failure(prov, model, exc)
-                        if is_fatal or attempt == max_attempts - 1:
+                        if is_fatal or _is_non_retryable_model_error(exc) or attempt == max_attempts - 1:
                             err_safe = redact_secrets(str(exc), secrets)
                             errors.append(f"{prov.name}/{model}: {err_safe}")
                             if self.telemetry is not None:
@@ -1137,6 +1661,11 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
         raise ValueError("En az bir ajan tanımı gereklidir.")
 
     telemetry = run_state.telemetry
+    if telemetry is None:
+        telemetry = SwarmTelemetryCollector()
+        run_state.telemetry = telemetry
+    telemetry.enable_zdr = bool(req.enable_zdr)
+    telemetry.budget_max_usd = max(0.0, float(req.budget_max_usd or 0.0))
     cancel_check = lambda: run_state.cancelled  # noqa: E731
     secrets = _collect_secrets(req)
 
@@ -1159,6 +1688,25 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
         )
         for spec in req.agents
     ]
+    if req.enable_zdr:
+        for ag in swarms_agents:
+            llm_obj = getattr(ag, "llm", None)
+            if llm_obj is not None:
+                setattr(llm_obj, "enable_zdr", True)
+
+    context_blocks: List[str] = []
+    if (req.blackboard_summary or "").strip():
+        context_blocks.append(req.blackboard_summary.strip()[:2400])
+    if req.rag_snippets:
+        joined_rag = "\n".join(str(s)[:600] for s in req.rag_snippets[:4] if str(s).strip())
+        if joined_rag:
+            context_blocks.append("[KÜRASYONLU BİLGİ & RAG]:\n" + joined_rag[:2400])
+    effective_task = (
+        "\n\n".join(context_blocks) + "\n\n[GÖREV]:\n" + req.task
+        if context_blocks
+        else req.task
+    )
+
     requested_type = (req.swarm_type or "Auto").strip()
     effective_type = (
         choose_auto_swarm_type(req.task, len(swarms_agents))
@@ -1184,7 +1732,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
             autosave=False,
             verbose=False,
         )
-        return router.run(req.task)
+        return router.run(effective_task)
 
     raw_result: Any = None
     step_agents: List[Agent] = list(swarms_agents)
@@ -1217,7 +1765,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
             # Route internal planning/feedback directors through ResilientSwarmsLLM instead of raw OPENAI_API_KEY
             swarm._planning_director = director_agent
             swarm._feedback_director = director_agent
-            raw_result = swarm.run(req.task)
+            raw_result = swarm.run(effective_task)
         except Exception as exc:
             if isinstance(exc, SwarmCancelledError):
                 raise
@@ -1251,7 +1799,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
                 output_type="str-all-except-first",
                 verbose=False,
             )
-            raw_result = debate.run(req.task)
+            raw_result = debate.run(effective_task)
         except Exception as exc:
             if isinstance(exc, SwarmCancelledError):
                 raise
@@ -1282,7 +1830,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
             )
             mv.consensus_agent.llm = consensus_llm
             mv.consensus_agent.model_name = consensus_llm.model_name
-            raw_result = mv.run(req.task)
+            raw_result = mv.run(effective_task)
         except Exception as exc:
             if isinstance(exc, SwarmCancelledError):
                 raise
@@ -1313,7 +1861,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
                 output_type="dict-all-except-first",
                 aggregator_model_name=agg_agent.model_name,
             )
-            raw_result = moa.run(req.task)
+            raw_result = moa.run(effective_task)
         except Exception as exc:
             if isinstance(exc, SwarmCancelledError):
                 raise
@@ -1332,7 +1880,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
                 verbose=False,
                 auto_equip=False,
             )
-            raw_result = gc.run(req.task)
+            raw_result = gc.run(effective_task)
             gc_out, gc_steps = normalize_swarm_steps(raw_result, swarms_agents)
             if not gc_out.strip() and not gc_steps:
                 raise RuntimeError("GroupChat ilk turda yanıt üretmedi")
@@ -1407,7 +1955,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
                     ag.model_name = planner_llm.model_name
                     return ag
                 pw._create_judge_agent = types.MethodType(_patched_judge, pw)
-            raw_result = pw.run(req.task)
+            raw_result = pw.run(effective_task)
         except Exception as exc:
             if isinstance(exc, SwarmCancelledError):
                 raise
@@ -1435,7 +1983,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
                 print_on=False,
             )
             mar.function_caller = router_llm
-            raw_result = mar.run(req.task)
+            raw_result = mar.run(effective_task)
         except Exception as exc:
             if isinstance(exc, SwarmCancelledError):
                 raise
@@ -1456,6 +2004,24 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
         run_state.swarm_type = f"RoundRobin ({fallback_from} Empty Fallback)"
         raw_result = _run_router("RoundRobin", swarms_agents)
         final_output, steps = normalize_swarm_steps(raw_result, step_agents)
+
+    total_usd = 0.0
+    total_cached = 0
+    for ag in step_agents:
+        llm = getattr(ag, "llm", None)
+        u = getattr(llm, "usage", None)
+        if isinstance(u, dict):
+            in_t = int(u.get("input_tokens", 0) or 0)
+            out_t = int(u.get("output_tokens", 0) or 0)
+            ca_t = int(u.get("cached_tokens", 0) or 0)
+            total_cached += ca_t
+            prov_spec = getattr(getattr(llm, "spec", None), "provider", None)
+            p_kind = getattr(prov_spec, "kind", "custom") if prov_spec else "custom"
+            m_used = str(getattr(llm, "last_used_model", getattr(llm, "model_name", "")) or "")
+            total_usd += estimate_usage_usd(p_kind, m_used, in_t, out_t, ca_t)
+    with run_state._lock:
+        run_state.usage_usd = round(max(total_usd, telemetry.total_usage_usd), 6)
+        run_state.total_cached_tokens = max(total_cached, telemetry.total_cached_tokens)
     return effective_type, final_output, steps
 
 
@@ -1511,6 +2077,10 @@ async def execute_swarm_request(req: SwarmRunRequest) -> Dict[str, Any]:
             "final_output": final_output,
             "steps": steps,
             "telemetry": telemetry.to_dict(),
+            "edited_files": list(dict.fromkeys(telemetry.edited_files)),
+            "artifacts": _extract_bridge_artifacts(steps, final_output),
+            "usage_usd": state.usage_usd,
+            "total_cached_tokens": state.total_cached_tokens,
         }
     except SwarmCancelledError as cancel_exc:
         with state._lock:
@@ -1540,12 +2110,30 @@ async def execute_swarm_request(req: SwarmRunRequest) -> Dict[str, Any]:
 
 # MARK: - HTTP Endpoints
 
+def _resolve_auth_token() -> str:
+    env_tok = (os.environ.get("SWARMS_AUTH_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    override_path = (os.environ.get("SWARMS_AUTH_TOKEN_FILE") or "").strip()
+    token_path = Path(override_path) if override_path else (Path.home() / ".openclaw" / "swarms-runtime" / ".auth-token")
+    try:
+        if token_path.is_file():
+            file_tok = token_path.read_text(encoding="utf-8").strip()
+            if len(file_tok) >= 32:
+                return file_tok
+    except OSError:
+        pass
+    return ""
+
+
 def _check_auth(request: Request) -> bool:
-    expected = (os.environ.get("SWARMS_AUTH_TOKEN") or "").strip()
+    import hmac
+
+    expected = _resolve_auth_token()
     if not expected:
         return True
     auth = request.headers.get("Authorization", "")
-    return auth == f"Bearer {expected}"
+    return hmac.compare_digest(auth, f"Bearer {expected}")
 
 
 async def health_endpoint(request: Request) -> JSONResponse:
@@ -1559,12 +2147,15 @@ async def health_endpoint(request: Request) -> JSONResponse:
             "active_runs": len(ACTIVE_RUNS),
             "total_runs": TOTAL_RUNS,
             "workspace_dir": str(WORKSPACE_DIR),
+            "auth_required": bool(_resolve_auth_token()),
             "supported_swarm_types": [t["type"] for t in SUPPORTED_SWARM_TYPES],
         }
     )
 
 
 async def list_types_endpoint(request: Request) -> JSONResponse:
+    if not _check_auth(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
     return JSONResponse({"swarm_types": SUPPORTED_SWARM_TYPES})
 
 
@@ -1657,7 +2248,10 @@ def _default_mcp_agent() -> AgentSpec:
         )
     api_key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
     base_url = "https://openrouter.ai/api/v1" if os.environ.get("OPENROUTER_API_KEY") else "https://api.openai.com/v1"
-    model = "openrouter/free" if os.environ.get("OPENROUTER_API_KEY") else "gpt-4o-mini"
+    model = (
+        os.environ.get("SWARMS_DEFAULT_MODEL", "").strip()
+        or ("openrouter/free" if os.environ.get("OPENROUTER_API_KEY") else "deepseek-v4.1-flash")
+    )
     return AgentSpec(
         name="SwarmLead",
         title="Swarms Otonom Lideri",
@@ -1789,10 +2383,31 @@ app = Starlette(
 )
 
 
+def _start_parent_watchdog(initial_ppid: int) -> None:
+    import threading
+
+    def _watch() -> None:
+        while True:
+            time.sleep(5.0)
+            if os.getppid() == 1:
+                os._exit(0)
+            try:
+                os.kill(initial_ppid, 0)
+            except ProcessLookupError:
+                os._exit(0)
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_watch, daemon=True, name="parent-ppid-watchdog")
+    t.start()
+
+
 def main() -> None:
     if "--help" in sys.argv:
         print("Usage: swarms_bridge.py [--host 127.0.0.1] [--port 8765]")
         return
+    if os.environ.get("SWARMS_WATCH_PPID", "").strip() == "1" or "--watch-ppid" in sys.argv:
+        _start_parent_watchdog(os.getppid())
     host = DEFAULT_HOST
     port = DEFAULT_PORT
     if "--host" in sys.argv:

@@ -76,11 +76,13 @@ extension OfficeEngine {
             || lowerM.contains(":free")
             || lowerM.contains("/free")
             || lowerM.contains("free")
+        // `completion_tokens` (`outTok`) already includes reasoning tokens in OpenAI/EVREN APIs; avoid double-counting.
+        let effectiveOut = max(outTok, reasonTok)
         let actualCost: Double = isFreeOrLocal
             ? 0.0
-            : (Double(inTok) * 0.00000045 + Double(outTok + reasonTok) * 0.0000016)
+            : (Double(inTok) * 0.00000045 + Double(effectiveOut) * 0.0000016)
         // Baseline cloud cost + engineering labor equivalent saved via RTK/Caveman/routing
-        let baselineCloudCost = Double(inTok) * 0.000003 + Double(outTok + reasonTok) * 0.000015
+        let baselineCloudCost = Double(inTok) * 0.000003 + Double(effectiveOut) * 0.000015
         let cavemanSavingsBonus = cavemanMode != .off ? Double(outTok) * 0.000006 : 0.0
         let rtkSavingsBonus = (cliStatus.rtkInstalled && enableRTKProxy) ? Double(inTok) * 0.0000015 : 0.0
         let taskHumanValue = isFreeOrLocal || toolCallsCount > 0 ? 1.85 : 0.65
@@ -141,7 +143,6 @@ extension OfficeEngine {
         cliStatus.openClawGatewayOnline = snap.gatewayOnline
 
         if snap.gatewayOnline && !snap.webSocketConnected {
-            openClawGatewaySnap.webSocketConnected = true
             OpenClawGatewayService.shared.connectWebSocket(port: snap.gatewayPort) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -191,11 +192,15 @@ extension OfficeEngine {
             if agents.contains(where: { $0.name.lowercased() == ext.name.lowercased() }) {
                 continue
             }
-            let preset = OfficeAvatarPreset.defaultAsset(forIndex: agents.count + 1)
+            let preset = OfficeAvatarPreset.recommendedAsset(
+                forName: ext.name,
+                title: ext.title,
+                fallbackIndex: agents.count + 1
+            )
             let hire = hireAgent(
                 name: ext.name,
                 title: ext.title,
-                emoji: "🦞",
+                emoji: "🤖",
                 modelId: ext.modelId.isEmpty ? "auto" : ext.modelId,
                 systemPrompt: "OpenClaw Gateway ajanı (\(ext.id)). Çalışma dizini: \(ext.workspace)"
             )
@@ -290,11 +295,45 @@ extension OfficeEngine {
             return false
         }
         deferredCronLogTimes.removeValue(forKey: id)
+        let jobId = cronJobs[idx].id
+        let jobName = cronJobs[idx].name
+        let jobPrompt = cronJobs[idx].prompt
+        let targetId = target.id
         cronJobs[idx].lastRunAt = Date()
-        cronJobs[idx].lastStatus = "Çalıştırıldı (\(Date().formatted(date: .omitted, time: .shortened)))"
+        cronJobs[idx].lastStatus = "Çalıştırıldı — çalışıyor (\(Date().formatted(date: .omitted, time: .shortened)))"
         saveConfig()
-        log(.info, source: "Cron", "⏰ '\(cronJobs[idx].name)' → \(target.name)")
-        sendMessage(to: target.id, text: "[ZAMANLANMIŞ CRON GÖREVİ: \(cronJobs[idx].name)]\n\(cronJobs[idx].prompt)")
+        log(.info, source: "Cron", "⏰ '\(jobName)' → \(target.name)")
+        let previousTask = activeTasks[targetId]
+        let token = UUID()
+        activeTaskTokens[targetId] = token
+        activeTasks[targetId] = Task { @MainActor [weak self] in
+            if let previousTask {
+                _ = await previousTask.value
+            }
+            guard let self, self.activeTaskTokens[targetId] == token, !Task.isCancelled else { return }
+            let out = await self.executeTurn(
+                agentId: targetId,
+                prompt: "[ZAMANLANMIŞ CRON GÖREVİ: \(jobName)]\n\(jobPrompt)",
+                zone: .desk,
+                handoffDepth: 0,
+                turnToken: token
+            )
+            if self.activeTaskTokens[targetId] == token {
+                self.activeTasks.removeValue(forKey: targetId)
+                self.activeTaskTokens.removeValue(forKey: targetId)
+            }
+            if let cIdx = self.cronJobs.firstIndex(where: { $0.id == jobId }) {
+                let ts = Date().formatted(date: .omitted, time: .shortened)
+                if Task.isCancelled {
+                    self.cronJobs[cIdx].lastStatus = "⏹️ İptal (\(ts))"
+                } else if let out, !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.cronJobs[cIdx].lastStatus = "✅ Tamamlandı (\(ts))"
+                } else {
+                    self.cronJobs[cIdx].lastStatus = "⚠️ Hata/Boş (\(ts))"
+                }
+                self.saveConfig()
+            }
+        }
         return true
     }
 

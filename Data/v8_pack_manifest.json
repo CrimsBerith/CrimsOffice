@@ -1,0 +1,84 @@
+{
+  "datasets": [
+    {
+      "slug": "iva_swift_codeint",
+      "shards": 7,
+      "bytes": 1114561104
+    },
+    {
+      "slug": "swe_hero_trajectories",
+      "shards": 14,
+      "bytes": 2402012417
+    },
+    {
+      "slug": "toucan_mcp",
+      "shards": 20,
+      "bytes": 3371490723
+    },
+    {
+      "slug": "nvidia_opencodereasoning",
+      "shards": 10,
+      "bytes": 2464529115
+    },
+    {
+      "slug": "tr_cot",
+      "shards": 1,
+      "bytes": 26327907
+    },
+    {
+      "slug": "nemotron_pii",
+      "shards": 2,
+      "bytes": 307302727
+    },
+    {
+      "slug": "tr_reasoning",
+      "shards": 1,
+      "bytes": 99733413
+    },
+    {
+      "slug": "hermes_function_calling",
+      "shards": 5,
+      "bytes": 21712992
+    },
+    {
+      "slug": "apigen_mt",
+      "shards": 1,
+      "bytes": 10114599
+    },
+    {
+      "slug": "svg_diagrams",
+      "shards": 4,
+      "bytes": 379167795
+    },
+    {
+      "slug": "code_vuln_security",
+      "shards": 1,
+      "bytes": 2527632
+    },
+    {
+      "slug": "glaive_function_calling",
+      "shards": 1,
+      "bytes": 97037816
+    },
+    {
+      "slug": "prompt_injections",
+      "shards": 2,
+      "bytes": 51215
+    },
+    {
+      "slug": "turkish_instructions",
+      "shards": 1,
+      "bytes": 13432280
+    },
+    {
+      "slug": "turkish_openorca",
+      "shards": 2,
+      "bytes": 518869641
+    },
+    {
+      "slug": "commitpackft_swift",
+      "shards": 1,
+      "bytes": 16657598
+    }
+  ]
+}

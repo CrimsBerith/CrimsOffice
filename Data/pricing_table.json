@@ -1,0 +1,18 @@
+{
+  "claude-opus-4-6": { "inputPerMillion": 15.0, "outputPerMillion": 75.0, "cacheReadMultiplier": 0.10 },
+  "claude-sonnet-4-6": { "inputPerMillion": 3.0, "outputPerMillion": 15.0, "cacheReadMultiplier": 0.10 },
+  "claude-haiku-4-5": { "inputPerMillion": 0.80, "outputPerMillion": 4.0, "cacheReadMultiplier": 0.10 },
+  "gpt-5.4": { "inputPerMillion": 2.0, "outputPerMillion": 8.0, "cacheReadMultiplier": 0.25 },
+  "gpt-5.4-mini": { "inputPerMillion": 0.40, "outputPerMillion": 1.60, "cacheReadMultiplier": 0.25 },
+  "o4-mini": { "inputPerMillion": 1.10, "outputPerMillion": 4.40, "cacheReadMultiplier": 0.25 },
+  "gpt-4.1": { "inputPerMillion": 2.0, "outputPerMillion": 8.0, "cacheReadMultiplier": 0.25 },
+  "gemini-2.5-pro": { "inputPerMillion": 1.25, "outputPerMillion": 10.0, "cacheReadMultiplier": 0.25 },
+  "gemini-2.5-flash": { "inputPerMillion": 0.15, "outputPerMillion": 0.60, "cacheReadMultiplier": 0.25 },
+  "gemini-2.5-flash-lite": { "inputPerMillion": 0.075, "outputPerMillion": 0.30, "cacheReadMultiplier": 0.25 },
+  "deepseek-v4.1-flash": { "inputPerMillion": 0.0, "outputPerMillion": 0.0, "cacheReadMultiplier": 1.0 },
+  "qwen3.8-flash-next": { "inputPerMillion": 0.0, "outputPerMillion": 0.0, "cacheReadMultiplier": 1.0 },
+  "gemma-4-31b": { "inputPerMillion": 0.0, "outputPerMillion": 0.0, "cacheReadMultiplier": 1.0 },
+  "glm-5.3": { "inputPerMillion": 0.0, "outputPerMillion": 0.0, "cacheReadMultiplier": 1.0 },
+  "kilo-auto/free": { "inputPerMillion": 0.0, "outputPerMillion": 0.0, "cacheReadMultiplier": 1.0 },
+  "openrouter/free": { "inputPerMillion": 0.0, "outputPerMillion": 0.0, "cacheReadMultiplier": 1.0 }
+}

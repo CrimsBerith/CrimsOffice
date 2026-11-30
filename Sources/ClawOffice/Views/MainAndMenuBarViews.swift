@@ -4,10 +4,11 @@ import AppKit
 enum AppSection: String, CaseIterable, Identifiable {
     case office = "Sanal Ofis"
     case browser = "Canlı Browser"
+    case artifacts = "Artifact Studio"
     case openClawHub = "OpenClaw · Maliyet · Cron"
     case swarmTasks = "Çoklu Ajan & Swarms"
     case connectors = "Connectorlar & GitHub"
-    case workspace = "OpenClaw · AGENTS.md · Skiller"
+    case workspace = "AGENTS.md & Skiller"
     case powerTools = "Power Stack & Graphify"
     case evolution = "Öz-Gelişim & Build"
     case providers = "API Sağlayıcıları"
@@ -18,6 +19,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         switch self {
         case .office: return "building.2.crop.circle.fill"
         case .browser: return "safari.fill"
+        case .artifacts: return "sparkles.rectangle.stack.fill"
         case .openClawHub: return "gauge.with.dots.needle.67percent"
         case .swarmTasks: return "person.3.sequence.fill"
         case .connectors: return "puzzlepiece.extension.fill"
@@ -33,13 +35,15 @@ enum AppSection: String, CaseIterable, Identifiable {
 struct MainContentView: View {
     @EnvironmentObject var engine: OfficeEngine
     @Environment(\.openWindow) private var openWindow
+    @Namespace private var sidebarGlassNS
     @State private var section: AppSection = .office
     @State private var showAddAgent = false
     @State private var showResetOfficeConfirm = false
+    @State private var showCommandPalette = false
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: Color(hex: engine.selectedAgent?.accentHex ?? "#38BDF8"))
+            AmbientGlassBackdrop(accent: Color(hex: "#64748B"))
 
             NavigationSplitView {
                 List(selection: $section) {
@@ -50,6 +54,7 @@ struct MainContentView: View {
                                     .font(.callout.weight(section == s ? .semibold : .regular))
                                 Spacer(minLength: 0)
                             }
+                            .liquidGlassID("sec-\(s.id)", in: sidebarGlassNS)
                             .tag(s)
                         }
                     } header: {
@@ -57,26 +62,27 @@ struct MainContentView: View {
                             CrimsBrandLogoView(size: 20)
                             Text("Crims Office Studio")
                                 .font(.caption.bold())
+                            Spacer(minLength: 0)
+                            Button {
+                                showCommandPalette = true
+                            } label: {
+                                Text("⌘K")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .liquidGlassCapsule(interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .keyboardShortcut("k", modifiers: .command)
+                            .help("Komut Paleti & Hibrit Arama (⌘K)")
                         }
                         .padding(.leading, 6)
                     }
                     Section {
                         ForEach(engine.agents) { a in
                             let isSelected = engine.selectedAgentId == a.id
-                            let dotColor: Color = {
-                                switch a.status {
-                                case .idle: return .green
-                                case .chatting: return .teal
-                                case .thinking: return .cyan
-                                case .working: return .purple
-                                case .runningTool: return .orange
-                                case .collaborating: return .blue
-                                case .improving: return .mint
-                                case .error: return .red
-                                }
-                            }()
                             let shortModel = a.modelId.components(separatedBy: "/").last ?? a.modelId
-                            HStack(spacing: 8) {
+                            HStack(spacing: 9) {
                                 AgentAvatarView(
                                     agent: a,
                                     size: 32,
@@ -86,22 +92,16 @@ struct MainContentView: View {
                                 )
 
                                 VStack(alignment: .leading, spacing: 1.5) {
-                                    HStack(spacing: 4) {
-                                        Text(a.name)
-                                            .font(.system(size: 12, weight: isSelected ? .bold : .semibold, design: .rounded))
-                                            .lineLimit(1)
-                                        Circle()
-                                            .fill(dotColor)
-                                            .frame(width: 6, height: 6)
-                                            .shadow(color: dotColor.opacity(0.7), radius: 2.5)
-                                    }
+                                    Text(a.name)
+                                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium, design: .rounded))
+                                        .lineLimit(1)
                                     Text(a.title)
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                     Text(shortModel)
-                                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(Color(hex: a.accentHex).opacity(0.92))
+                                        .font(.system(size: 8.5, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
                                         .lineLimit(1)
                                 }
 
@@ -110,23 +110,14 @@ struct MainContentView: View {
                             .padding(.vertical, 5)
                             .padding(.horizontal, 8)
                             .background(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(
-                                        isSelected
-                                            ? Color(hex: a.accentHex).opacity(0.18)
-                                            : Color.white.opacity(0.05)
-                                    )
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(isSelected ? Color.primary.opacity(0.08) : Color.clear)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .stroke(
-                                        isSelected
-                                            ? Color(hex: a.accentHex).opacity(0.55)
-                                            : Color.white.opacity(0.10),
-                                        lineWidth: isSelected ? 1.1 : 0.7
-                                    )
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(isSelected ? Color.primary.opacity(0.14) : Color.clear, lineWidth: 0.75)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .onTapGesture { engine.selectedAgentId = a.id; section = .office }
                         }
 
@@ -135,13 +126,13 @@ struct MainContentView: View {
                                 HStack {
                                     Spacer()
                                     Text("Yeni Ajan Ekle")
-                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                     Image(systemName: "plus")
-                                        .font(.system(size: 11, weight: .bold))
+                                        .font(.system(size: 10.5, weight: .semibold))
                                     Spacer()
                                 }
                                 .padding(.vertical, 7)
-                                .liquidGlassCard(cornerRadius: 10, tint: .cyan, interactive: false)
+                                .liquidGlassCard(cornerRadius: 10, interactive: false)
                             }
                             .buttonStyle(.plain)
 
@@ -172,6 +163,7 @@ struct MainContentView: View {
                 }
                 .listStyle(.sidebar)
                 .scrollContentBackground(.hidden)
+                .softScrollEdgeEffect()
                 .navigationSplitViewColumnWidth(min: 225, ideal: 245, max: 280)
             } detail: {
                 ZStack {
@@ -180,6 +172,8 @@ struct MainContentView: View {
                         OfficeFloorView()
                     case .browser:
                         LiveBrowserView()
+                    case .artifacts:
+                        ArtifactStudioView()
                     case .openClawHub:
                         OpenClawControlCenterView()
                     case .swarmTasks:
@@ -201,6 +195,32 @@ struct MainContentView: View {
                 .background(.clear)
             }
         }
+        .background {
+            Group {
+                ForEach(Array(AppSection.allCases.prefix(9).enumerated()), id: \.offset) { idx, target in
+                    Button("") {
+                        section = target
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+                }
+                Button("") {
+                    section = .providers
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                Button("") {
+                    section = .artifacts
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("") {
+                    section = .logs
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0.001)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .onAppear {
             ClawOfficeAppDelegate.shared?.reopenMainWindow = {
                 openWindow(id: "main")
@@ -214,6 +234,9 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $showAddAgent) {
             AddAgentSheet().environmentObject(engine)
+        }
+        .sheet(isPresented: $showCommandPalette) {
+            CommandPaletteView(selectedSection: $section).environmentObject(engine)
         }
         .confirmationDialog("Ofis 1 Kişilik Başlangıç Kadrosuna Sıfırlansın mı?", isPresented: $showResetOfficeConfirm, titleVisibility: .visible) {
             Button("Sıfırla (Sadece Atlas)", role: .destructive) {
@@ -233,7 +256,7 @@ struct AddAgentSheet: View {
     @State private var title = ""
     @State private var emoji = "🤖"
     @State private var avatarAsset = OfficeAvatarPreset.defaultAsset(forIndex: 0)
-    @State private var hex = "#E11D48"
+    @State private var hex = "#38BDF8"
     @State private var providerId = UUID()
     @State private var modelId = ""
     @State private var useAutoModel = true
@@ -242,7 +265,7 @@ struct AddAgentSheet: View {
     @State private var prompt = "Sen uzman bir yapay zeka ajanısın."
     @State private var formError = ""
 
-    private let palette = ["#38BDF8", "#A855F7", "#10B981", "#F59E0B", "#EC4899", "#6366F1", "#14B8A6", "#EF4444"]
+    private let palette = ["#38BDF8", "#60A5FA", "#818CF8", "#2DD4BF", "#64748B", "#94A3B8", "#475569", "#0EA5E9"]
 
     private var selectableProviders: [APIProviderConfig] {
         let active = engine.providers.filter { $0.isEnabled }
@@ -357,6 +380,7 @@ struct AddAgentSheet: View {
                                             title = t.title
                                             emoji = t.emoji
                                             hex = t.accentHex
+                                            avatarAsset = OfficeAvatarPreset.recommendedAsset(forName: t.name, title: t.title)
                                             prompt = t.prompt
                                             formError = ""
                                             useAutoModel = true
@@ -364,9 +388,9 @@ struct AddAgentSheet: View {
                                         } label: {
                                             HStack(spacing: 4) {
                                                 Text(t.emoji)
-                                                Text(t.name).font(.caption.bold())
+                                                Text(t.name).font(.caption.weight(.semibold))
                                                 if t.isCustom {
-                                                    Image(systemName: "star.fill").font(.system(size: 8)).foregroundStyle(.yellow)
+                                                    Image(systemName: "star.fill").font(.system(size: 8)).foregroundStyle(.secondary)
                                                 }
                                             }
                                         }
@@ -385,7 +409,7 @@ struct AddAgentSheet: View {
                                         }
                                     }
                                     .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .liquidGlassCapsule(tint: Color(hex: t.accentHex), interactive: false)
+                                    .liquidGlassCapsule(interactive: false)
                                 }
                             }
                         }
@@ -566,12 +590,21 @@ struct AddAgentSheet: View {
                             }
                         }
 
-                        TextEditor(text: $prompt)
-                            .font(.system(size: 12))
-                            .frame(minHeight: 82)
-                            .scrollContentBackground(.hidden)
-                            .padding(6)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        ZStack(alignment: .topLeading) {
+                            if prompt.isEmpty {
+                                Text("Ajan sistem talimatını yazın (rolü, kuralları ve araç beklentileri)...")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary.opacity(0.75))
+                                    .padding(.horizontal, 9).padding(.vertical, 8)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: $prompt)
+                                .font(.system(size: 12))
+                                .frame(minHeight: 82)
+                                .scrollContentBackground(.hidden)
+                                .padding(6)
+                        }
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         CircularAvatarPickerStrip(selectedAsset: $avatarAsset, accentHex: hex)
                     }
@@ -625,14 +658,14 @@ struct MenuBarContentView: View {
         let selectedAgent = engine.selectedAgent
         let selectedBusy = selectedAgent?.status.isBusy ?? false
         ZStack {
-            AmbientGlassBackdrop(accent: Color(hex: selectedAgent?.accentHex ?? "#38BDF8"))
+            AmbientGlassBackdrop()
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     CrimsBrandLogoView(size: 20)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Crims Office v4").font(.headline)
                         if let ag = selectedAgent {
-                            Text("\(ag.emoji) \(ag.name) · \(ag.status.rawValue)")
+                            Text("\(ag.name) · \(ag.status.rawValue)")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -641,7 +674,7 @@ struct MenuBarContentView: View {
                     Text(engine.cavemanMode == .off ? "Normal" : "Caveman")
                         .font(.caption2.bold())
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .liquidGlassCapsule(tint: engine.cavemanMode == .off ? nil : .yellow, interactive: false)
+                        .liquidGlassCapsule(interactive: false)
                 }
                 HStack {
                     TextField(selectedBusy ? "\(selectedAgent?.name ?? "Ajan") çalışıyor..." : "Seçili ajana hızlı görev...", text: $quick)
@@ -704,7 +737,7 @@ struct LiveBrowserView: View {
     var body: some View {
         let browser = engine.browser
         ZStack {
-            AmbientGlassBackdrop(accent: .blue)
+            AmbientGlassBackdrop()
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Button { browser.goBack() } label: { Image(systemName: "chevron.left") }
@@ -762,11 +795,19 @@ struct LiveBrowserView: View {
                     } label: {
                         Label("Snapshot", systemImage: "camera.viewfinder")
                     }
-                    .liquidGlassButton(prominent: false, tint: .teal)
+                    .liquidGlassButton(prominent: false)
+                    .controlSize(.small)
+
+                    Button {
+                        Task { await engine.captureBrowserSnapshotAsArtifact() }
+                    } label: {
+                        Label("Artifact'a Gönder", systemImage: "sparkles.rectangle.stack")
+                    }
+                    .liquidGlassButton(prominent: false)
                     .controlSize(.small)
                 }
                 .padding(10)
-                .liquidGlassCard(cornerRadius: 14, tint: .blue, interactive: false)
+                .liquidGlassCard(cornerRadius: 14, interactive: false)
 
                 if let reason = browser.pendingHumanHandoffReason {
                     HStack(spacing: 10) {

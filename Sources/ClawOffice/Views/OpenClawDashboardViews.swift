@@ -10,7 +10,7 @@ struct RequestPipelineStripView: View {
             HStack {
                 Label("6 Aşamalı Canlı İstek Hattı (Request Pipeline)", systemImage: "point.topleft.down.curvedto.point.bottomright.up.fill")
                     .font(.caption.bold())
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Text("\(engine.trackedRequests.count) kayıt")
                     .font(.system(size: 10, design: .monospaced))
@@ -33,7 +33,7 @@ struct RequestPipelineStripView: View {
             }
         }
         .padding(12)
-        .liquidGlassCard(cornerRadius: 14, tint: .cyan)
+        .liquidGlassCard(cornerRadius: 14)
     }
 
     private func requestCard(_ req: TrackedPipelineRequest) -> some View {
@@ -50,9 +50,9 @@ struct RequestPipelineStripView: View {
                     .lineLimit(1)
                 Spacer()
                 Text(req.isFailed ? "Hata" : req.stage.label)
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 9, weight: .semibold))
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background((req.isFailed ? Color.red : Color(hex: req.stage.tintHex)).opacity(0.22), in: Capsule())
+                    .background(Color.primary.opacity(0.08), in: Capsule())
             }
 
             Text(req.promptPreview)
@@ -65,8 +65,8 @@ struct RequestPipelineStripView: View {
                 ForEach(RequestPipelineStage.allCases) { stage in
                     let reached = stage.rawValue <= req.stage.rawValue
                     Capsule()
-                        .fill(reached ? (req.isFailed ? Color.red : Color(hex: stage.tintHex)) : Color.primary.opacity(0.10))
-                        .frame(height: 4)
+                        .fill(reached ? (req.isFailed ? Color.red : Color.accentColor) : Color.primary.opacity(0.10))
+                        .frame(height: 3.5)
                 }
             }
 
@@ -86,7 +86,7 @@ struct RequestPipelineStripView: View {
         }
         .padding(10)
         .frame(width: 245)
-        .liquidGlassCard(cornerRadius: 12, tint: req.stage == .done ? .green : .cyan)
+        .liquidGlassCard(cornerRadius: 12)
     }
 }
 
@@ -103,6 +103,10 @@ struct OpenClawControlCenterView: View {
     @State private var gatewayFeedback = ""
     @State private var telegramFeedback = ""
     @State private var selectedDbTable = "sessions"
+    @State private var memorySearchQuery = ""
+    @State private var memorySearchHits: [MemorySearchHit] = []
+    @State private var memoryDbStats = MemoryDatabaseStats(messageCount: 0, bugRecipeCount: 0, corpusChunkCount: 0, corpusRecipeCount: 0, dbSizeBytes: 0)
+    @State private var bugRecipes: [BugRecipeRecord] = []
 
     enum ControlSubTab: String, CaseIterable, Identifiable {
         case overview = "Gateway & Pipeline"
@@ -117,7 +121,7 @@ struct OpenClawControlCenterView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: Color(hex: "#E11D48"))
+            AmbientGlassBackdrop()
 
             VStack(spacing: 0) {
                 headerBar
@@ -210,14 +214,14 @@ struct OpenClawControlCenterView: View {
                     title: "Swarms 17.0.3",
                     value: engine.swarmsHealth?.isHealthy == true ? "Aktif" : "Başlatılabilir",
                     subtitle: "Bridge \(engine.swarmsHealth?.bridgeVersion ?? "-") · \(engine.swarmsHealth?.totalRuns ?? 0) çalışma",
-                    tint: engine.swarmsHealth?.isHealthy == true ? .teal : .orange,
+                    tint: engine.swarmsHealth?.isHealthy == true ? .green : .orange,
                     icon: "hexagon.fill"
                 )
                 kpiBox(
                     title: "Ed25519 Cihaz Kimliği",
                     value: engine.openClawGatewaySnap.deviceId.isEmpty ? "Standart" : "Doğrulandı",
                     subtitle: engine.openClawGatewaySnap.deviceId.isEmpty ? "~/.openclaw/identity yok" : String(engine.openClawGatewaySnap.deviceId.prefix(16)) + "…",
-                    tint: .cyan,
+                    tint: .secondary,
                     icon: "key.viewfinder"
                 )
                 kpiBox(
@@ -249,9 +253,9 @@ struct OpenClawControlCenterView: View {
                     Button("Durum Sorgula") { runGW("status") }.liquidGlassButton(prominent: false).controlSize(.small)
                     Button("OpenClaw Ajanlarını İçe Aktar (\(engine.openClawGatewaySnap.discoveredAgents.count))") {
                         let count = engine.syncDiscoveredOpenClawAgents()
-                        gatewayFeedback = count > 0 ? "\(count) yeni ajan bikinili avatarıyla eklendi ✓" : "Tüm OpenClaw ajanları zaten ofiste mevcut."
+                        gatewayFeedback = count > 0 ? "\(count) yeni AI ajan çekirdek ikonuyla eklendi ✓" : "Tüm OpenClaw ajanları zaten ofiste mevcut."
                     }
-                    .liquidGlassButton(prominent: false, tint: .pink)
+                    .liquidGlassButton(prominent: false)
                     .controlSize(.small)
                     .disabled(engine.openClawGatewaySnap.discoveredAgents.isEmpty)
                 }
@@ -263,7 +267,7 @@ struct OpenClawControlCenterView: View {
                 }
             }
             .padding(14)
-            .liquidGlassCard(cornerRadius: 16, tint: .teal)
+            .liquidGlassCard(cornerRadius: 16)
 
             RequestPipelineStripView()
         }
@@ -285,21 +289,21 @@ struct OpenClawControlCenterView: View {
                     title: "FTE Eşdeğeri",
                     value: String(format: "%.2f", engine.totalFTEEquivalent),
                     subtitle: "\(engine.agents.reduce(0) { $0 + $1.completedTasks }) görev · \(engine.totalToolCallsExecuted) araç",
-                    tint: .cyan,
-                    icon: "person.2.fill"
+                    tint: .secondary,
+                    icon: "cpu.fill"
                 )
                 kpiBox(
                     title: "İşlenen Token",
                     value: formatTokens(engine.totalTokensProcessed),
                     subtitle: "RTK \(engine.enableRTKProxy ? "Açık" : "Kapalı") · Caveman \(engine.cavemanMode.rawValue)",
-                    tint: .purple,
+                    tint: .secondary,
                     icon: "cpu.fill"
                 )
                 kpiBox(
                     title: "Oturum JSONL Token",
                     value: formatTokens(engine.openClawSessions.reduce(0) { $0 + $1.inputTokens + $1.outputTokens }),
                     subtitle: "\(engine.openClawSessions.count) OpenClaw oturumu",
-                    tint: .orange,
+                    tint: .secondary,
                     icon: "tray.full.fill"
                 )
             }
@@ -327,17 +331,12 @@ struct OpenClawControlCenterView: View {
 
                     ForEach(rows) { row in
                         HStack(spacing: 12) {
-                            if let img = AvatarImageLoader.nsImage(named: row.avatarAsset) {
-                                Image(nsImage: img)
-                                    .resizable().aspectRatio(contentMode: .fill)
-                                    .scaleEffect(2.05, anchor: .top).offset(y: 4)
-                                    .frame(width: 34, height: 34).clipShape(Circle())
-                            } else {
-                                Circle()
-                                    .fill(Color(hex: row.accentHex).opacity(0.25))
-                                    .frame(width: 34, height: 34)
-                                    .overlay(Text(row.name.prefix(1)).font(.caption.bold()))
-                            }
+                            AIVectorCoreBadgeView(
+                                assetName: row.avatarAsset,
+                                accent: Color(hex: row.accentHex),
+                                size: 34,
+                                isSelected: false
+                            )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.name).font(.callout.bold())
                                 Text("\(row.tasksCompleted) görev · \(row.toolCallsExecuted) araç · ort \(row.avgLatencyMs) ms")
@@ -354,12 +353,12 @@ struct OpenClawControlCenterView: View {
                             }
                         }
                         .padding(10)
-                        .liquidGlassCard(cornerRadius: 12, tint: Color(hex: row.accentHex))
+                        .liquidGlassCard(cornerRadius: 12)
                     }
                 }
             }
             .padding(14)
-            .liquidGlassCard(cornerRadius: 16, tint: .green)
+            .liquidGlassCard(cornerRadius: 16)
         }
     }
 
@@ -379,14 +378,14 @@ struct OpenClawControlCenterView: View {
                         HStack(spacing: 10) {
                             AgentAvatarView(agent: agent, size: 42, isSelected: engine.selectedAgentId == agent.id, mode: .compactBadge)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(agent.emoji) \(agent.name)").font(.headline)
+                                Text("\(agent.name)").font(.headline)
                                 Text(agent.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
                             Text(agent.modelId)
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .padding(.horizontal, 7).padding(.vertical, 3)
-                                .liquidGlassCapsule(tint: Color(hex: agent.accentHex), interactive: false)
+                                .liquidGlassCapsule(interactive: false)
                         }
 
                         Text("\"\(String(latestThought.replacingOccurrences(of: "\n", with: " ").prefix(170)))\"")
@@ -411,7 +410,7 @@ struct OpenClawControlCenterView: View {
                         }
                     }
                     .padding(14)
-                    .liquidGlassCard(cornerRadius: 16, tint: Color(hex: agent.accentHex))
+                    .liquidGlassCard(cornerRadius: 16)
                 }
             }
         }
@@ -650,6 +649,7 @@ struct OpenClawControlCenterView: View {
                 Text("OpenClaw Oturumları (\(engine.openClawSessions.count))").tag("sessions")
                 Text("Swarms Çalışmaları (\(engine.swarmsRecentRuns.count))").tag("swarms")
                 Text("Dosya Düzenlemeleri & Yedekler (\(engine.fileEdits.count))").tag("edits")
+                Text("SQLite Hafıza & Corpus (\(memoryDbStats.messageCount))").tag("memory")
             }
             .pickerStyle(.segmented)
 
@@ -700,6 +700,93 @@ struct OpenClawControlCenterView: View {
                         .liquidGlassCard(cornerRadius: 12)
                     }
                 }
+            } else if selectedDbTable == "memory" {
+                VStack(alignment: .leading, spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 10)], spacing: 10) {
+                        kpiBox(title: "Bellek Mesajları", value: "\(memoryDbStats.messageCount)", subtitle: "FTS5 + Vektör", tint: .cyan, icon: "tray.full.fill")
+                        kpiBox(title: "Hata Reçeteleri", value: "\(memoryDbStats.bugRecipeCount)", subtitle: "Doğrulanmış", tint: .green, icon: "checkmark.shield.fill")
+                        kpiBox(title: "Corpus Parçaları", value: "\(memoryDbStats.corpusChunkCount)", subtitle: "+\(memoryDbStats.corpusRecipeCount) reçete", tint: .purple, icon: "books.vertical.fill")
+                        kpiBox(title: "SQLite Boyutu", value: ByteCountFormatter.string(fromByteCount: memoryDbStats.dbSizeBytes, countStyle: .file), subtitle: "WAL Modu", tint: .orange, icon: "externaldrive.fill")
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Hibrit RRF Arama (FTS5 + Türkçe Trigram vDSP + English NLEmbedding + Corpus)...", text: $memorySearchQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { runDatabaseMemorySearch() }
+                        Button("Ara") { runDatabaseMemorySearch() }
+                            .liquidGlassButton(prominent: true, tint: .cyan)
+                        Button {
+                            refreshMemoryDatabaseView()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .liquidGlassButton(prominent: false)
+                        .help("Hafıza istatistiklerini ve hata reçetelerini yenile")
+                    }
+
+                    if !memorySearchHits.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("RRF Arama Sonuçları (\(memorySearchHits.count))")
+                                .font(.caption.bold()).foregroundStyle(.secondary)
+                            ForEach(memorySearchHits) { hit in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(hit.source.uppercased())
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(hit.source == "recipe" ? .green : (hit.source == "corpus" ? .purple : .cyan))
+                                        Text("\(hit.agentName) · \(hit.role)")
+                                            .font(.caption.bold())
+                                        Spacer()
+                                        Text(String(format: "RRF %.4f", hit.score))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(hit.snippet)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                                .padding(10)
+                                .liquidGlassCard(cornerRadius: 12)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Doğrulanmış Hata Reçeteleri (bug_recipes: \(bugRecipes.count))")
+                            .font(.caption.bold()).foregroundStyle(.secondary)
+                        if bugRecipes.isEmpty {
+                            Text("Henüz Build Gate veya öz-gelişimden kaydedilmiş doğrulanmış hata reçetesi yok.")
+                                .font(.caption).foregroundStyle(.secondary).padding(10)
+                        } else {
+                            ForEach(bugRecipes.prefix(15)) { recipe in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(recipe.language.uppercased())
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(.green)
+                                        Text(recipe.pattern)
+                                            .font(.caption.bold())
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(recipe.verificationCmd)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Text(recipe.fixRecipe)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                .padding(10)
+                                .liquidGlassCard(cornerRadius: 12)
+                            }
+                        }
+                    }
+                }
+                .task(id: "\(selectedDbTable)-\(engine.workspacePath)") {
+                    refreshMemoryDatabaseView()
+                }
             } else {
                 if engine.fileEdits.isEmpty {
                     Text("Henüz kaydedilmiş dosya düzenlemesi bulunmuyor.")
@@ -733,6 +820,35 @@ struct OpenClawControlCenterView: View {
         Task {
             let res = await engine.runOpenClawGatewayAction(action)
             gatewayFeedback = res.1
+        }
+    }
+
+    private func refreshMemoryDatabaseView() {
+        let ws = engine.workspacePath
+        let svc = engine.memoryService
+        Task.detached(priority: .utility) {
+            let s = svc.stats(workspacePath: ws)
+            let recipes = svc.fetchBugRecipes(verifiedOnly: true, limit: 25)
+            await MainActor.run {
+                memoryDbStats = s
+                bugRecipes = recipes
+            }
+        }
+    }
+
+    private func runDatabaseMemorySearch() {
+        let q = memorySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            memorySearchHits = []
+            return
+        }
+        let ws = engine.workspacePath
+        let svc = engine.memoryService
+        Task.detached(priority: .utility) {
+            let hits = svc.searchMemory(query: q, agentId: nil, workspacePath: ws, limit: 12)
+            await MainActor.run {
+                memorySearchHits = hits
+            }
         }
     }
 

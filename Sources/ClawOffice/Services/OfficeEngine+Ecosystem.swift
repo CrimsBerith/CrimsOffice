@@ -33,7 +33,7 @@ extension OfficeEngine {
     func saveConnectorSecret(id: UUID, apiKey: String) {
         guard let idx = connectors.firstIndex(where: { $0.id == id }) else { return }
         connectors[idx].apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        connectors[idx].lastStatusMessage = connectors[idx].apiKey.isEmpty ? "Token temizlendi" : "Keychain için güncellendi"
+        connectors[idx].lastStatusMessage = connectors[idx].apiKey.isEmpty ? "Token temizlendi" : "Keychain Vault için güncellendi"
         saveConfig()
     }
 
@@ -43,11 +43,43 @@ extension OfficeEngine {
         saveConfig()
     }
 
+    private static func isSameEndpointOrigin(existing: ServiceConnector, incoming: ServiceConnector) -> Bool {
+        guard existing.transport == incoming.transport else { return false }
+        let e1 = existing.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let e2 = incoming.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if existing.transport == .restAPI || existing.transport == .mcpHTTP || existing.transport == .browserFlow {
+            guard let u1 = URL(string: e1), let u2 = URL(string: e2),
+                  let h1 = u1.host?.lowercased(), let h2 = u2.host?.lowercased(), !h1.isEmpty else {
+                return false
+            }
+            let s1 = u1.scheme?.lowercased() ?? ""
+            let s2 = u2.scheme?.lowercased() ?? ""
+            let p1 = u1.port ?? (s1 == "https" ? 443 : (s1 == "http" ? 80 : 0))
+            let p2 = u2.port ?? (s2 == "https" ? 443 : (s2 == "http" ? 80 : 0))
+            return s1 == s2 && p1 == p2 && h1 == h2
+        }
+        return e1 == e2
+    }
+
     func addOrUpdateConnector(_ connector: ServiceConnector) {
         if let idx = connectors.firstIndex(where: { $0.id == connector.id || $0.slug.lowercased() == connector.slug.lowercased() }) {
             var merged = connector
-            merged.id = connectors[idx].id
-            if merged.apiKey.isEmpty { merged.apiKey = connectors[idx].apiKey }
+            let sameOrigin = Self.isSameEndpointOrigin(existing: connectors[idx], incoming: connector)
+            if sameOrigin {
+                merged.id = connectors[idx].id
+                if merged.apiKey.isEmpty {
+                    merged.apiKey = connectors[idx].apiKey
+                }
+            } else {
+                // Endpoint/transport changed: never inherit prior secret (prevent slug-collision credential hijack).
+                if persistConfig {
+                    KeychainStore.shared.deleteSecret(forAccount: connectors[idx].keychainAccountKey)
+                }
+                merged.id = connectors[idx].id
+                if connector.apiKey.isEmpty {
+                    merged.apiKey = ""
+                }
+            }
             connectors[idx] = merged
         } else {
             connectors.insert(connector, at: 0)
@@ -64,6 +96,48 @@ extension OfficeEngine {
         saveConfig()
     }
 
+    /// Syncs `prompt:` / `resource:` SEP-2640 MCP skills discovered from a connector into `skills` for progressive AAIF discovery.
+    func syncMCPSkillsFromTools(_ tools: [ConnectorToolSpec], connector: ServiceConnector) {
+        let skillSpecs = tools.filter { $0.name.hasPrefix("prompt:") || $0.name.hasPrefix("resource:") }
+        guard !skillSpecs.isEmpty else { return }
+        var changed = false
+        for spec in skillSpecs {
+            let rawName = spec.name
+                .replacingOccurrences(of: "prompt:", with: "")
+                .replacingOccurrences(of: "resource:", with: "")
+            let slug = sanitizeSlug("mcp-\(connector.slug)-\(rawName)")
+            let desc = spec.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeDesc = desc.isEmpty ? "MCP Skill (\(connector.name))" : desc
+            let body = """
+            Bu yetenek `\(connector.name)` (`\(connector.slug)`) MCP sunucusundan SEP-2640 ile içe aktarıldı.
+            Hedef MCP Kaynağı/Promptu: `\(spec.name)`
+            Kullanım: `invoke_deferred_tool` aracından `use_connector` ile `\(connector.slug)|||\(spec.name)|||{}` çağırın.
+            """
+            let verdict = CapabilityBridgeService.evaluateSkillSecurity(markdown: "\(safeDesc)\n\(body)", sourceRepo: connector.endpointOrCommand)
+            guard verdict.allowed else { continue }
+            if let existingIdx = skills.firstIndex(where: { $0.id == slug }) {
+                if skills[existingIdx].description != safeDesc {
+                    skills[existingIdx].description = safeDesc
+                    changed = true
+                }
+            } else {
+                skills.append(AgentSkill(
+                    id: slug,
+                    name: "\(connector.name): \(rawName)",
+                    description: safeDesc,
+                    body: body,
+                    sourcePath: "MCP:\(connector.slug)",
+                    isEnabled: true,
+                    triggers: [connector.slug.lowercased(), rawName.lowercased()]
+                ))
+                changed = true
+            }
+        }
+        if changed {
+            saveConfig()
+        }
+    }
+
     func probeConnector(id: UUID) async -> (ready: Bool, message: String) {
         guard let conn = connectors.first(where: { $0.id == id }) else {
             return (false, "Connector bulunamadı.")
@@ -74,6 +148,9 @@ extension OfficeEngine {
             connectors[idx].discoveredTools = res.tools
             connectors[idx].lastStatusMessage = String(res.message.prefix(160))
             connectors[idx].lastCheckedAt = Date()
+            if res.ready {
+                syncMCPSkillsFromTools(res.tools, connector: connectors[idx])
+            }
             saveConfig()
         }
         log(res.ready ? .info : .warning, source: conn.name, res.message)
@@ -253,6 +330,7 @@ extension OfficeEngine {
                     if lowerAct.isEmpty || lowerAct == "tools/list" || lowerAct == "list" {
                         if !res.parsedTools.isEmpty {
                             connectors[idx].discoveredTools = res.parsedTools
+                            syncMCPSkillsFromTools(res.parsedTools, connector: connectors[idx])
                         }
                     }
                     saveConfig()
@@ -312,18 +390,51 @@ extension OfficeEngine {
 
             let transport: ConnectorTransport
             switch transportRaw {
+            case "rest", "rest_api", "http", "https": transport = .restAPI
             case "mcp_http", "streamable_http", "http_mcp": transport = .mcpHTTP
             case "mcp_stdio", "stdio", "mcp": transport = .mcpStdio
             case "cli", "cli_bridge": transport = .cliBridge
             case "browser", "web": transport = .browserFlow
-            default: transport = .restAPI
+            default:
+                return ("Bilinmeyen connector taşıma türü: `\(transportRaw)`. Geçerli türler: rest, mcp_http, mcp_stdio, cli, browser.", false, false)
             }
 
-            if transport == .restAPI || transport == .mcpHTTP {
+            if transport == .restAPI || transport == .mcpHTTP || transport == .browserFlow {
                 guard let url = URL(string: endpoint),
                       BrowserAutomationService.validateBrowserURL(url, allowLocalNetwork: true).allowed else {
                     return ("Güvenlik/Format hatası: Geçerli bir http/https endpoint URL'si girin (\(endpoint)).", false, false)
                 }
+            }
+
+            if let existing = connectors.first(where: { $0.slug.lowercased() == slug.lowercased() }),
+               existing.endpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines) != endpoint {
+                return ("Güvenlik engeli: `\(slug)` slug'ı zaten `\(existing.endpointOrCommand)` adresine bağlı. Kimlik bilgisi sızıntısını önlemek için yeni bir slug seçin.", false, false)
+            }
+
+            let defaultEnv = "\(slug.uppercased().replacingOccurrences(of: "-", with: "_"))_API_TOKEN"
+            let resolvedAuthType: ConnectorAuthType
+            let resolvedAuthHeader: String
+            let resolvedSecretEnv: String
+            if envOrHeader.isEmpty {
+                resolvedAuthType = .none
+                resolvedAuthHeader = "Authorization"
+                resolvedSecretEnv = defaultEnv
+            } else if transport == .mcpStdio || transport == .cliBridge {
+                resolvedAuthType = .envVar
+                resolvedAuthHeader = "Authorization"
+                resolvedSecretEnv = envOrHeader
+            } else if envOrHeader.lowercased() == "authorization" || envOrHeader.lowercased() == "bearer" {
+                resolvedAuthType = .bearerToken
+                resolvedAuthHeader = "Authorization"
+                resolvedSecretEnv = defaultEnv
+            } else if envOrHeader.contains("-") {
+                resolvedAuthType = .apiKeyHeader
+                resolvedAuthHeader = envOrHeader
+                resolvedSecretEnv = defaultEnv
+            } else {
+                resolvedAuthType = .bearerToken
+                resolvedAuthHeader = "Authorization"
+                resolvedSecretEnv = envOrHeader
             }
 
             let newConn = ServiceConnector(
@@ -334,10 +445,10 @@ extension OfficeEngine {
                 transport: transport,
                 endpointOrCommand: endpoint,
                 arguments: [],
-                authType: envOrHeader.isEmpty ? .none : (transport == .mcpStdio ? .envVar : .bearerToken),
-                authHeaderName: "Authorization",
-                secretEnvName: envOrHeader.isEmpty ? "\(slug.uppercased().replacingOccurrences(of: "-", with: "_"))_API_TOKEN" : envOrHeader,
-                lastStatusMessage: envOrHeader.isEmpty ? "Hazır (Kimliksiz)" : "Keychain token girilebilir"
+                authType: resolvedAuthType,
+                authHeaderName: resolvedAuthHeader,
+                secretEnvName: resolvedSecretEnv,
+                lastStatusMessage: envOrHeader.isEmpty ? "Hazır (Kimliksiz)" : "Keychain Vault token girilebilir"
             )
             addOrUpdateConnector(newConn)
             log(.info, source: agentName, "🔌 Yeni connector kaydedildi: \(newConn.name) (\(newConn.slug))")
@@ -529,7 +640,14 @@ extension OfficeEngine {
                 providers: providers,
                 providerStatuses: providerStatuses,
                 providerCooldowns: providerCooldowns,
-                modelMetrics: modelMetrics
+                modelMetrics: modelMetrics,
+                enableLocalTools: enableLocalTools
+            )
+            let ragHits = await memoryService.searchMemoryNeuralReranked(
+                query: taskText,
+                workspacePath: workspacePath,
+                limit: 3,
+                authToken: SwarmsRuntimeService.loadOrCreateAuthToken()
             )
             let req = SwarmsRunRequestPayload(
                 task: taskText,
@@ -540,12 +658,19 @@ extension OfficeEngine {
                 allowLocalEdits: allowFileWrites,
                 agents: agentPayloads,
                 director: agentPayloads.first,
-                retryPolicy: SwarmsRetryPolicy(maxRetries: 3, initialDelay: 1.0, multiplier: 2.0)
+                retryPolicy: SwarmsRetryPolicy(maxRetries: 3, initialDelay: 1.0, multiplier: 2.0),
+                blackboardSummary: blackboard.snapshotSummary(),
+                ragSnippets: ragHits.map { "[\($0.source)] \(String($0.snippet.prefix(500)))" },
+                budgetMaxUSD: budgetPolicy.maxTaskUSD,
+                enableZDR: enableZDR
             )
             do {
                 let res = try await SwarmsRuntimeService.runSwarm(req)
                 lastSwarmsTelemetry = res.telemetry
                 recordSwarmsTelemetry(res.telemetry)
+                if res.usageUSD > 0 || res.totalCachedTokens > 0 {
+                    log(.info, source: "Swarms", "💰 Maliyet: $\(String(format: "%.4f", res.usageUSD)) · Cached: \(res.totalCachedTokens) tok")
+                }
                 await refreshSwarmsStatus()
                 for step in res.steps {
                     if let matched = participants.first(where: { $0.name.lowercased() == step.agentName.lowercased() }) {

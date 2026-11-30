@@ -298,6 +298,8 @@ struct ChatMessageBubbleView: View {
     let msg: ChatMessage
     let agent: OfficeAgent
     var collapseEpoch: Int = 0
+    var onOpenArtifact: ((GeneratedArtifact) -> Void)? = nil
+    var onSubmitA2UI: ((String) -> Void)? = nil
     @State private var isExpanded = false
     @State private var showToolCalls = false
     @State private var showReasoning = false
@@ -352,11 +354,63 @@ struct ChatMessageBubbleView: View {
                 }
 
                 // Main Message Content
+                if !msg.attachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(msg.attachments) { att in
+                                HStack(spacing: 5) {
+                                    if att.mimeType.hasPrefix("image/"),
+                                       let b64 = att.base64Preview,
+                                       let data = Data(base64Encoded: b64),
+                                       let nsImg = NSImage(data: data) {
+                                        Image(nsImage: nsImg)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 28, height: 28)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    } else {
+                                        Image(systemName: "doc.fill").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Text(att.fileName).font(.caption2.weight(.semibold)).lineLimit(1)
+                                }
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .liquidGlassCapsule(interactive: false)
+                            }
+                        }
+                    }
+                }
+
                 messageBubbleContent(
                     displayText: displayText,
                     isLongMessage: isLongMessage,
                     metaLabel: ChatDisplayCompactor.compactMetaLabel(for: rawDisplay)
                 )
+
+                if msg.role != "user" && !isStreamingLast {
+                    let inlineArtifacts = ArtifactStudioService.extractArtifacts(from: clean, agentName: agent.name, messageId: msg.id)
+                    if !inlineArtifacts.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(inlineArtifacts) { art in
+                                    Button {
+                                        onOpenArtifact?(art)
+                                    } label: {
+                                        Label("\(art.kind.displayLabel) · Studio'da Aç", systemImage: art.kind.systemImage)
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .liquidGlassButton(prominent: false)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                    let a2uiForms = ArtifactStudioService.extractA2UIForms(from: clean)
+                    ForEach(a2uiForms) { spec in
+                        A2UIFormCardView(spec: spec) { answerText in
+                            onSubmitA2UI?(answerText)
+                        }
+                    }
+                }
 
                 // Assistant Footer Metadata
                 if msg.role != "user", let m = msg.modelUsed {
@@ -556,10 +610,34 @@ struct AgentInspectorView: View {
     @State private var clearConfirmAgentId: UUID? = nil
     @State private var autoFollowBottom = true
     @State private var collapseEpoch = 0
+    @State private var showMemorySearch = false
+    @State private var memoryQuery = ""
+    @State private var memoryHits: [MemorySearchHit] = []
+    @State private var pendingAttachments: [ChatAttachment] = []
+    @State private var hoveringChatScroll = false
+    @State private var scrollWheelMonitor: Any? = nil
 
     var body: some View {
         directChatBody
             .background(Color.clear)
+            .onAppear {
+                if scrollWheelMonitor == nil {
+                    scrollWheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                        if hoveringChatScroll, event.scrollingDeltaY > 2.0, autoFollowBottom {
+                            Task { @MainActor in
+                                autoFollowBottom = false
+                            }
+                        }
+                        return event
+                    }
+                }
+            }
+            .onDisappear {
+                if let mon = scrollWheelMonitor {
+                    NSEvent.removeMonitor(mon)
+                    scrollWheelMonitor = nil
+                }
+            }
             .sheet(item: $editingAgent) { target in
                 AgentEditSheet(agent: target).environmentObject(engine)
             }
@@ -594,6 +672,41 @@ struct AgentInspectorView: View {
                         Text("\(agent.title) · \(agent.status.rawValue)").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Menu {
+                        ForEach(CognitiveReasoningMode.allCases) { mode in
+                            Button {
+                                engine.cognitiveMode = mode
+                            } label: {
+                                Label(mode.rawValue, systemImage: engine.cognitiveMode == mode ? "checkmark.circle.fill" : "circle")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "atom")
+                                .font(.system(size: 10, weight: .bold))
+                            Text(engine.cognitiveMode == .quantum ? "S* 3x" : (engine.cognitiveMode == .adaptive ? "S*" : "Std"))
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        }
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .liquidGlassCapsule(tint: engine.cognitiveMode == .quantum ? .purple : (engine.cognitiveMode == .adaptive ? .cyan : .secondary), interactive: true)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Bilişsel Derinlik Modu: \(engine.cognitiveMode.rawValue)")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) { showMemorySearch.toggle() }
+                        if !showMemorySearch {
+                            memoryQuery = ""
+                            memoryHits = []
+                        }
+                    } label: {
+                        Image(systemName: showMemorySearch ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                            .foregroundStyle(showMemorySearch ? .cyan : .secondary)
+                    }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Hafıza ve sohbet geçmişinde ara")
+                        .help("Hibrit SQLite hafızada ara (sıkıştırılmış mesajlar dahil)")
                     Button {
                         collapseEpoch += 1
                     } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
@@ -631,16 +744,14 @@ struct AgentInspectorView: View {
                     Picker("API", selection: Binding(
                         get: { validProviderId },
                         set: { newId in
-                            var u = agent; u.providerId = newId
-                            if let p = engine.provider(for: newId) {
-                                u.modelId = p.defaultModel.isEmpty ? (p.models.first ?? "") : p.defaultModel
+                            let newModel = engine.provider(for: newId).map {
+                                $0.defaultModel.isEmpty ? ($0.models.first ?? "") : $0.defaultModel
                             }
-                            u.agyConversationId = nil
-                            engine.updateAgent(u)
+                            engine.updateAgent(manualModelUpdate(on: agent, providerId: newId, modelId: newModel))
                         }
                     )) {
                         ForEach(displayProvs) { p in Text(p.name).tag(p.id) }
-                    }.labelsHidden().frame(minWidth: 145, idealWidth: 175, maxWidth: 205)
+                    }.labelsHidden().frame(minWidth: 108, idealWidth: 132, maxWidth: 158)
 
                     let models = engine.provider(for: validProviderId)?.uniqueModels ?? []
                     let freeModels = models.filter { $0.contains(":free") || $0.contains("/free") || $0.lowercased().contains("free") }
@@ -658,11 +769,7 @@ struct AgentInspectorView: View {
                             Section("✨ Rol & Ekip Dengesine Göre Önerilen") {
                                 ForEach(recs) { r in
                                     Button("\(r.provider.name) · \(r.modelId)") {
-                                        var u = agent
-                                        u.providerId = r.provider.id
-                                        u.modelId = r.modelId
-                                        u.agyConversationId = nil
-                                        engine.updateAgent(u)
+                                        engine.updateAgent(manualModelUpdate(on: agent, providerId: r.provider.id, modelId: r.modelId))
                                     }
                                 }
                             }
@@ -673,14 +780,18 @@ struct AgentInspectorView: View {
                         if !freeModels.isEmpty {
                             Section("🎁 Ücretsiz Modeller") {
                                 ForEach(freeModels, id: \.self) { m in
-                                    Button("🎁 " + m) { var u = agent; u.modelId = m; u.agyConversationId = nil; engine.updateAgent(u) }
+                                    Button("🎁 " + m) {
+                                        engine.updateAgent(manualModelUpdate(on: agent, modelId: m))
+                                    }
                                 }
                             }
                         }
                         if !regularModels.isEmpty {
                             Section("Standart & Diğer Modeller") {
                                 ForEach(regularModels, id: \.self) { m in
-                                    Button(m) { var u = agent; u.modelId = m; u.agyConversationId = nil; engine.updateAgent(u) }
+                                    Button(m) {
+                                        engine.updateAgent(manualModelUpdate(on: agent, modelId: m))
+                                    }
                                 }
                             }
                         }
@@ -706,35 +817,154 @@ struct AgentInspectorView: View {
                             providerCooldowns: engine.providerCooldowns,
                             modelMetrics: engine.modelMetrics
                         )
-                        var u = agent
-                        u.providerId = decision.provider.id
-                        u.modelId = decision.modelId
+                        var u = manualModelUpdate(
+                            on: agent,
+                            providerId: decision.provider.id,
+                            modelId: decision.modelId
+                        )
                         u.fallbackModelIds = decision.fallbackModelIds
-                        u.agyConversationId = nil
                         engine.updateAgent(u)
                     } label: {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.mint)
+                            .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.borderless)
                     .help("Bu ajan için role ve ekip yüküne göre en uygun farklı modeli otomatik ata")
                     .accessibilityLabel("Akıllı model öner ve ata")
+
+                    Menu {
+                        ForEach(ModelSelectionMode.allCases) { mode in
+                            Button {
+                                var u = agent
+                                u.modelSelectionMode = mode
+                                engine.updateAgent(u)
+                            } label: {
+                                HStack {
+                                    Text(mode.displayBadge + " · " + mode.label)
+                                    if agent.modelSelectionMode == mode { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(agent.modelSelectionMode.displayBadge)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .help("Model kilidi: Tam Kilit (🔒) / Geçici Yedekli (🔒+) / Akıllı Otomatik (⚡)")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
 
                 Divider()
 
+                if showMemorySearch {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "brain.head.profile").font(.caption).foregroundStyle(.cyan)
+                            TextField("Geçmiş hafıza ve sıkıştırılmış mesajlarda ara...", text: $memoryQuery)
+                                .textFieldStyle(.plain)
+                                .font(.caption)
+                                .onSubmit { runInspectorMemorySearch(agentId: agent.id) }
+                            if !memoryQuery.isEmpty {
+                                Button {
+                                    memoryQuery = ""
+                                    memoryHits = []
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            Button("Ara") { runInspectorMemorySearch(agentId: agent.id) }
+                                .liquidGlassButton(prominent: false, tint: .cyan)
+                                .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+
+                        if !memoryHits.isEmpty {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 5) {
+                                    ForEach(memoryHits) { hit in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(hit.source.uppercased())
+                                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                                    .foregroundStyle(hit.source == "recipe" ? .green : .cyan)
+                                                Text("\(hit.agentName) · \(hit.role)")
+                                                    .font(.system(size: 10, weight: .medium))
+                                                Spacer()
+                                                Text(String(format: "%.3f", hit.score))
+                                                    .font(.system(size: 9, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            Text(hit.snippet)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(2)
+                                        }
+                                        .padding(6)
+                                        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                                    }
+                                }
+                            }
+                            .frame(maxHeight: 130)
+                        } else if !memoryQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text("Eşleşen arşiv veya canlı hafıza kaydı bulunamadı.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
+                    Divider()
+                }
+
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottomTrailing) {
+                        let archivedRemaining = engine.archivedMessageRemainingCount(for: agent.id)
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 8) {
+                                if archivedRemaining > 0 {
+                                    HStack {
+                                        Spacer()
+                                        Button {
+                                            autoFollowBottom = false
+                                            _ = engine.loadOlderArchivedMessages(for: agent.id, limit: 25)
+                                        } label: {
+                                            Label("Arşivden +\(min(25, archivedRemaining)) Eski Mesaj Yükle (\(archivedRemaining) arşivli)", systemImage: "clock.arrow.circlepath")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 11).padding(.vertical, 5)
+                                                .liquidGlassCapsule(tint: .teal, interactive: false)
+                                        }
+                                        .buttonStyle(.plain)
+                                        Spacer()
+                                    }
+                                    .padding(.bottom, 4)
+                                }
                                 ForEach(agent.messages) { msg in
-                                    ChatMessageBubbleView(msg: msg, agent: agent, collapseEpoch: collapseEpoch)
-                                        .id(msg.id)
+                                    ChatMessageBubbleView(
+                                        msg: msg,
+                                        agent: agent,
+                                        collapseEpoch: collapseEpoch,
+                                        onOpenArtifact: { art in
+                                            let saved = engine.registerArtifacts(from: msg.content, agentName: agent.name, messageId: msg.id)
+                                            if let match = saved.first(where: { $0.sourceCode == art.sourceCode }) {
+                                                engine.selectedArtifactId = match.id
+                                            }
+                                            engine.requestedSectionRawValue = AppSection.artifacts.rawValue
+                                        },
+                                        onSubmitA2UI: { answer in
+                                            autoFollowBottom = true
+                                            engine.sendMessage(to: agent.id, text: answer)
+                                        }
+                                    )
+                                    .id(msg.id)
                                 }
                             }.padding(10)
                         }
+                        .onHover { hoveringChatScroll = $0 }
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 2)
                                 .onChanged { value in
@@ -743,6 +973,7 @@ struct AgentInspectorView: View {
                                     }
                                 }
                         )
+                        .softScrollEdgeEffect()
                         if !autoFollowBottom && !agent.messages.isEmpty {
                             Button {
                                 autoFollowBottom = true
@@ -761,6 +992,12 @@ struct AgentInspectorView: View {
                             .padding(10)
                         }
                     }
+                    .onChange(of: agent.id) { _, _ in
+                        autoFollowBottom = true
+                        if let last = agent.messages.last?.id {
+                            proxy.scrollTo(last, anchor: .bottom)
+                        }
+                    }
                     .onChange(of: agent.messages.count) { _, _ in
                         if autoFollowBottom, let last = agent.messages.last?.id {
                             proxy.scrollTo(last, anchor: .bottom)
@@ -768,12 +1005,50 @@ struct AgentInspectorView: View {
                     }
                     .task(id: "\(agent.id.uuidString)-\(agent.messages.last?.content.count ?? 0)") {
                         guard autoFollowBottom, agent.status.isBusy else { return }
-                        try? await Task.sleep(nanoseconds: 140_000_000)
+                        try? await Task.sleep(nanoseconds: 50_000_000)
                         guard !Task.isCancelled, autoFollowBottom else { return }
                         if let last = agent.messages.last?.id {
                             proxy.scrollTo(last, anchor: .bottom)
                         }
                     }
+                }
+
+                if let cog = engine.lastCognitiveSummary, engine.cognitiveMode == .quantum {
+                    HStack(spacing: 6) {
+                        Image(systemName: "atom").font(.caption2).foregroundStyle(.purple)
+                        Text("S* Kazanan: \(cog.winningBranch)\(cog.usedDeterministicShortCircuit ? " · Doğrulamalı" : "") · \(cog.durationMs) ms")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 3)
+                }
+
+                if agent.status == .error,
+                   agent.modelSelectionMode == .locked,
+                   agent.messages.contains(where: { $0.role == "user" }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text("Kilitli model (\(agent.modelId.components(separatedBy: "/").last ?? agent.modelId)) yanıt vermedi.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Bu tur için yedeğe geç") {
+                            autoFollowBottom = true
+                            engine.retryLastTurnWithOneTurnFallback(agentId: agent.id)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .liquidGlassButton(prominent: false, tint: .orange)
+                        .controlSize(.small)
+                        .help("Birincil modeli ve kilit ayarını değiştirmeden sadece bu turu yedek modelle tekrar dener")
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 12).padding(.bottom, 4)
                 }
 
                 if agent.status.isBusy {
@@ -798,9 +1073,13 @@ struct AgentInspectorView: View {
                     isBusy: agent.status.isBusy,
                     accent: Color(hex: agent.accentHex),
                     compact: false,
+                    attachments: $pendingAttachments,
+                    workspacePath: engine.workspacePath,
                     onSend: { prompt in
                         autoFollowBottom = true
-                        engine.sendMessage(to: agent.id, text: prompt)
+                        let atts = pendingAttachments
+                        pendingAttachments.removeAll()
+                        engine.sendMessage(to: agent.id, text: prompt, attachments: atts)
                     },
                     onStop: {
                         engine.cancelTask(for: agent.id)
@@ -817,6 +1096,34 @@ struct AgentInspectorView: View {
             )
         }
     }
+
+    /// Upgrades `.auto` to `.lockedWithFallback` on explicit manual UI model picks so ModelRouter never overrides user choice.
+    private func manualModelUpdate(on agent: OfficeAgent, providerId: UUID? = nil, modelId: String? = nil) -> OfficeAgent {
+        var next = agent
+        if let providerId { next.providerId = providerId }
+        if let modelId { next.modelId = modelId }
+        next.agyConversationId = nil
+        if next.modelSelectionMode == .auto {
+            next.modelSelectionMode = .lockedWithFallback
+        }
+        return next
+    }
+
+    private func runInspectorMemorySearch(agentId: UUID) {
+        let q = memoryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            memoryHits = []
+            return
+        }
+        let svc = engine.memoryService
+        let ws = engine.workspacePath
+        Task.detached(priority: .utility) {
+            let hits = svc.searchMemory(query: q, agentId: agentId, workspacePath: ws, limit: 8)
+            await MainActor.run {
+                memoryHits = hits
+            }
+        }
+    }
 }
 
 struct AgentEditSheet: View {
@@ -826,7 +1133,7 @@ struct AgentEditSheet: View {
     @State private var fallbackText: String
     @State private var showDeleteConfirm = false
 
-    private let palette = ["#38BDF8", "#A855F7", "#10B981", "#F59E0B", "#EC4899", "#6366F1", "#14B8A6", "#EF4444"]
+    private let palette = ["#38BDF8", "#60A5FA", "#818CF8", "#2DD4BF", "#64748B", "#94A3B8", "#475569", "#0EA5E9"]
 
     init(agent: OfficeAgent) {
         _draft = State(initialValue: agent)
@@ -1020,6 +1327,9 @@ struct AgentEditSheet: View {
                             : (engine.providers.first(where: { $0.isConfigured })?.id ?? engine.providers.first?.id ?? draft.providerId)
                         if merged.providerId != resolvedProvId || merged.modelId != draft.modelId {
                             merged.agyConversationId = nil
+                            if merged.modelSelectionMode == .auto {
+                                merged.modelSelectionMode = .lockedWithFallback
+                            }
                         }
                         merged.providerId = resolvedProvId
                         merged.modelId = draft.modelId

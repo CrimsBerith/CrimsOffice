@@ -82,7 +82,7 @@ struct CrimsBrandLogoView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
-                    .shadow(color: Color(hex: "#E11D48").opacity(0.45), radius: 5, y: 2)
+                    .shadow(color: Color.black.opacity(0.28), radius: 4, y: 1.5)
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
@@ -147,21 +147,21 @@ struct AgentAvatarView: View {
         let activePulse = agent.status.isBusy
         let dotColor = isWalking ? Color.cyan : statusColor
         let dotSize = showGroundShadow ? max(10, iconSize * 0.23) : max(8, iconSize * 0.24)
-        let walkScale: CGFloat = (isWalking && !reduceMotion) ? (1.0 + CGFloat(min(1.0, max(0.0, strideIntensity))) * 0.06) : 1.0
-        let walkLift: CGFloat = (isWalking && !reduceMotion) ? -CGFloat(min(1.0, max(0.0, strideIntensity))) * 2.5 : 0.0
+        let walkScale: CGFloat = (isWalking && !reduceMotion) ? (1.0 + CGFloat(min(1.0, max(0.0, strideIntensity))) * 0.04) : 1.0
+        let walkLift: CGFloat = (isWalking && !reduceMotion) ? -CGFloat(min(1.0, max(0.0, strideIntensity))) * 2.0 : 0.0
 
         ZStack {
             if showGroundShadow {
                 Ellipse()
                     .fill(
                         RadialGradient(
-                            colors: [(isSelected || isWalking ? accent : Color.black).opacity(isSelected ? 0.50 : 0.34), .clear],
+                            colors: [(isSelected ? accent : Color.black).opacity(isSelected ? 0.32 : 0.24), .clear],
                             center: .center,
                             startRadius: 1,
                             endRadius: iconSize * 0.55
                         )
                     )
-                    .frame(width: iconSize * 0.92, height: iconSize * 0.26)
+                    .frame(width: iconSize * 0.88, height: iconSize * 0.22)
                     .offset(y: iconSize * 0.52)
             }
 
@@ -169,86 +169,118 @@ struct AgentAvatarView: View {
                 PulseRingView(color: statusColor, size: iconSize)
             } else if isSelected {
                 Circle()
-                    .stroke(accent.opacity(0.85), lineWidth: showGroundShadow ? 2.4 : 2.0)
-                    .frame(width: iconSize + 7, height: iconSize + 7)
-                    .shadow(color: accent.opacity(0.5), radius: 6)
+                    .stroke(accent.opacity(0.65), lineWidth: showGroundShadow ? 1.8 : 1.5)
+                    .frame(width: iconSize + 6, height: iconSize + 6)
             }
 
-            if let nsImg = AvatarImageLoader.nsImage(named: resolvedAsset) {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [accent.opacity(0.38), Color(red: 0.08, green: 0.11, blue: 0.19).opacity(0.90)],
-                            center: .topLeading,
-                            startRadius: 1,
-                            endRadius: iconSize * 0.75
-                        )
-                    )
-                    .frame(width: iconSize, height: iconSize)
-                    .overlay(
-                        Image(nsImage: nsImg)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fill)
-                            .scaleEffect(x: facingLeft ? -1.96 : 1.96, y: 1.96, anchor: .top)
-                            .offset(y: iconSize * 0.08)
-                            .frame(width: iconSize, height: iconSize)
-                            .clipShape(Circle())
-                    )
-                    .overlay(
-                        Circle().strokeBorder(
-                            (isSelected || isWalking ? accent : Color.white).opacity(isSelected ? 0.92 : 0.52),
-                            lineWidth: showGroundShadow ? 1.8 : 1.4
-                        )
-                    )
-                    .shadow(color: accent.opacity(isSelected ? 0.52 : 0.34), radius: showGroundShadow ? 7 : 5, y: 2.5)
-                    .scaleEffect(walkScale)
-                    .offset(y: walkLift)
-            } else {
-                fallbackBadge(iconSize: iconSize)
-                    .scaleEffect(walkScale)
-                    .offset(y: walkLift)
-            }
+            AIVectorCoreBadgeView(
+                assetName: resolvedAsset,
+                fallbackSymbol: agent.symbolName,
+                accent: accent,
+                size: iconSize,
+                isSelected: isSelected || isWalking
+            )
+            .scaleEffect(walkScale)
+            .offset(y: walkLift)
 
             if showStatusDot {
                 Circle()
                     .fill(dotColor)
                     .frame(width: dotSize, height: dotSize)
-                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.7))
-                    .shadow(color: dotColor.opacity(0.75), radius: 2.5)
+                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
                     .offset(x: iconSize * 0.35, y: iconSize * 0.35 + walkLift)
             }
         }
         .frame(width: iconSize + (showGroundShadow ? 16 : 8), height: iconSize + (showGroundShadow ? 18 : 8))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(agent.name), \(isWalking ? "Yürüyor" : agent.status.rawValue)"))
+        .accessibilityLabel(Text("\(agent.name), \(isWalking ? "Senkronize oluyor" : agent.status.rawValue)"))
+    }
+}
+
+/// Resolution-independent vector glass badge rendered natively at Retina DPI (eliminates bitmap downscaling artifacts/dots).
+struct AIVectorCoreBadgeView: View {
+    let assetName: String
+    var fallbackSymbol: String = "cpu.fill"
+    let accent: Color
+    var size: CGFloat = 44
+    var isSelected: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var symbolName: String {
+        switch assetName {
+        case "ai_architect_brain": return "brain.fill"
+        case "ai_researcher_lens": return "sparkle.magnifyingglass"
+        case "ai_coder_kernel": return "chevron.left.forwardslash.chevron.right"
+        case "ai_auditor_shield": return "checkmark.shield.fill"
+        case "ai_orchestrator_nexus": return "atom"
+        case "ai_analyst_graph": return "chart.xyaxis.line"
+        case "ai_designer_prism": return "cube.transparent.fill"
+        case "ai_devops_cluster": return "server.rack"
+        case "ai_browser_orbital": return "globe"
+        case "ai_synth_resonator": return "waveform"
+        default: return fallbackSymbol.isEmpty ? "cpu.fill" : fallbackSymbol
+        }
     }
 
-    private func fallbackBadge(iconSize: CGFloat) -> some View {
-        Circle()
-            .fill(
-                RadialGradient(
-                    colors: [
-                        accent.opacity(0.96),
-                        accent.opacity(0.72),
-                        Color(red: 0.07, green: 0.10, blue: 0.17)
-                    ],
-                    center: .topLeading,
-                    startRadius: 2,
-                    endRadius: iconSize * 0.95
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color(red: 0.125, green: 0.155, blue: 0.210), Color(red: 0.055, green: 0.070, blue: 0.100)]
+                            : [Color(red: 0.20, green: 0.24, blue: 0.31), Color(red: 0.11, green: 0.14, blue: 0.19)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
                 )
-            )
-            .frame(width: iconSize, height: iconSize)
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.48), lineWidth: 1.4))
-            .overlay(
-                Text(agent.emoji.isEmpty ? "✨" : agent.emoji)
-                    .font(.system(size: iconSize * 0.46))
-            )
-            .shadow(color: accent.opacity(isSelected ? 0.50 : 0.32), radius: isSelected ? 8 : 5, y: 2.5)
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [accent.opacity(0.22), accent.opacity(0.0)],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.52
+                    )
+                )
+
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.18), Color.white.opacity(0.0)],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+                .padding(size * 0.05)
+
+            Image(systemName: symbolName)
+                .font(.system(size: size * 0.44, weight: .medium))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.white.opacity(0.95), accent.opacity(0.88))
+
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            (isSelected ? accent : Color.white).opacity(isSelected ? 0.78 : 0.30),
+                            Color.white.opacity(0.06)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: isSelected ? max(1.3, size * 0.032) : max(0.85, size * 0.022)
+                )
+        }
+        .frame(width: size, height: size)
+        .shadow(color: Color.black.opacity(isSelected ? 0.30 : 0.18), radius: size > 48 ? 5 : 3, y: 1.5)
     }
 }
 
 typealias BikiniAvatarPickerStrip = CircularAvatarPickerStrip
+typealias AIAvatarPickerStrip = CircularAvatarPickerStrip
 
 struct CircularAvatarPickerStrip: View {
     @Binding var selectedAsset: String
@@ -256,43 +288,23 @@ struct CircularAvatarPickerStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Yuvarlak Ajan İkonu (10 Özgün Avatar)")
+            Text("AI Çekirdek İkonu (10 Rol Modülü)")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(OfficeAvatarPreset.allPresets) { preset in
                         let isSel = selectedAsset == preset.assetName
-                        let presetColor = Color(hex: preset.accentHex)
                         Button {
                             selectedAsset = preset.assetName
                         } label: {
                             VStack(spacing: 5) {
-                                ZStack {
-                                    Circle()
-                                        .fill(
-                                            RadialGradient(
-                                                colors: [presetColor.opacity(0.36), Color(red: 0.08, green: 0.11, blue: 0.19).opacity(0.90)],
-                                                center: .topLeading,
-                                                startRadius: 1,
-                                                endRadius: 28
-                                            )
-                                        )
-                                        .frame(width: 44, height: 44)
-                                    if let nsImg = AvatarImageLoader.nsImage(named: preset.assetName) {
-                                        Image(nsImage: nsImg)
-                                            .resizable()
-                                            .interpolation(.high)
-                                            .aspectRatio(contentMode: .fill)
-                                            .scaleEffect(1.96, anchor: .top)
-                                            .offset(y: 44 * 0.08)
-                                            .frame(width: 44, height: 44)
-                                            .clipShape(Circle())
-                                    }
-                                    Circle()
-                                        .strokeBorder(isSel ? Color(hex: accentHex) : Color.white.opacity(0.45), lineWidth: isSel ? 2.2 : 1.2)
-                                        .frame(width: 44, height: 44)
-                                }
+                                AIVectorCoreBadgeView(
+                                    assetName: preset.assetName,
+                                    accent: Color(hex: preset.accentHex),
+                                    size: 42,
+                                    isSelected: isSel
+                                )
 
                                 Text(preset.label.components(separatedBy: " · ").first ?? preset.label)
                                     .font(.system(size: 8.5, weight: isSel ? .bold : .medium))
@@ -308,7 +320,7 @@ struct CircularAvatarPickerStrip: View {
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(isSel ? Color(hex: accentHex) : .clear, lineWidth: 1.8)
+                                    .stroke(isSel ? Color(hex: accentHex).opacity(0.75) : .clear, lineWidth: 1.2)
                             )
                         }
                         .buttonStyle(.plain)

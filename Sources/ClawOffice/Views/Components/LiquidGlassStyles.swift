@@ -5,49 +5,63 @@ import SwiftUI
 /// Subtle atmospheric canvas placed behind glass toolbars and cards so translucency & refraction stay legible in both Light and Dark mode.
 struct AmbientGlassBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
-    var accent: Color = .blue
+    var accent: Color = Color(hex: "#64748B")
 
     var body: some View {
         ZStack {
             LinearGradient(
                 colors: colorScheme == .dark
-                    ? [Color(red: 0.055, green: 0.070, blue: 0.115), Color(red: 0.035, green: 0.045, blue: 0.080)]
-                    : [Color(red: 0.945, green: 0.962, blue: 0.988), Color(red: 0.895, green: 0.925, blue: 0.968)],
+                    ? [Color(red: 0.032, green: 0.042, blue: 0.060), Color(red: 0.048, green: 0.062, blue: 0.086)]
+                    : [Color(red: 0.957, green: 0.965, blue: 0.978), Color(red: 0.925, green: 0.937, blue: 0.956)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
             RadialGradient(
                 colors: [
-                    accent.opacity(colorScheme == .dark ? 0.16 : 0.14),
+                    accent.opacity(colorScheme == .dark ? 0.065 : 0.050),
                     accent.opacity(0.0)
                 ],
-                center: UnitPoint(x: 0.15, y: 0.12),
-                startRadius: 20,
-                endRadius: 520
-            )
-
-            RadialGradient(
-                colors: [
-                    Color.purple.opacity(colorScheme == .dark ? 0.12 : 0.09),
-                    Color.purple.opacity(0.0)
-                ],
-                center: UnitPoint(x: 0.88, y: 0.20),
-                startRadius: 20,
-                endRadius: 460
-            )
-
-            RadialGradient(
-                colors: [
-                    Color.cyan.opacity(colorScheme == .dark ? 0.10 : 0.09),
-                    Color.cyan.opacity(0.0)
-                ],
-                center: UnitPoint(x: 0.72, y: 0.88),
-                startRadius: 20,
-                endRadius: 480
+                center: UnitPoint(x: 0.25, y: 0.14),
+                startRadius: 40,
+                endRadius: 680
             )
         }
         .ignoresSafeArea()
+        .modifier(BackgroundExtensionIfAvailableModifier())
+    }
+}
+
+private struct BackgroundExtensionIfAvailableModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.backgroundExtensionEffect()
+        } else {
+            content
+        }
+    }
+}
+
+private struct GlassIDIfAvailableModifier<ID: Hashable & Sendable>: ViewModifier {
+    let id: ID
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffectID(id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+private struct SoftScrollEdgeIfAvailableModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        } else {
+            content
+        }
     }
 }
 
@@ -90,7 +104,7 @@ struct LiquidGlassCardModifier: ViewModifier {
             let baseGlass: Glass = {
                 var g = Glass.regular
                 if let tint {
-                    g = g.tint(tint.opacity(colorScheme == .dark ? 0.22 : 0.16))
+                    g = g.tint(tint.opacity(colorScheme == .dark ? 0.07 : 0.05))
                 }
                 if interactive {
                     g = g.interactive()
@@ -104,17 +118,18 @@ struct LiquidGlassCardModifier: ViewModifier {
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(colorScheme == .dark ? 0.24 : 0.55),
-                                    Color.white.opacity(0.04),
-                                    (tint ?? .white).opacity(colorScheme == .dark ? 0.14 : 0.22)
+                                    Color.white.opacity(colorScheme == .dark ? 0.15 : 0.48),
+                                    Color.white.opacity(0.03),
+                                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 0.8
+                            lineWidth: 0.75
                         )
+                        .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 14, y: 6)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.20 : 0.05), radius: 10, y: 4)
         } else {
             content
                 .background(
@@ -123,26 +138,28 @@ struct LiquidGlassCardModifier: ViewModifier {
                             .fill(.ultraThinMaterial)
                         if let tint {
                             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .fill(tint.opacity(colorScheme == .dark ? 0.11 : 0.08))
+                                .fill(tint.opacity(colorScheme == .dark ? 0.05 : 0.04))
                         }
                     }
+                    .allowsHitTesting(false)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(colorScheme == .dark ? 0.26 : 0.65),
-                                    Color.white.opacity(0.05),
-                                    (tint ?? .primary).opacity(0.12)
+                                    Color.white.opacity(colorScheme == .dark ? 0.16 : 0.52),
+                                    Color.white.opacity(0.04),
+                                    Color.primary.opacity(0.08)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 1
+                            lineWidth: 0.8
                         )
+                        .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.26 : 0.08), radius: 12, y: 5)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.20 : 0.05), radius: 10, y: 4)
         }
     }
 }
@@ -157,12 +174,12 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
         if reduceTransparency {
             content
                 .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
-                .overlay(Capsule().strokeBorder((tint ?? Color.primary).opacity(0.32), lineWidth: 1))
+                .overlay(Capsule().strokeBorder((tint ?? Color.primary).opacity(0.24), lineWidth: 0.9))
         } else if #available(macOS 26.0, *) {
             let baseGlass: Glass = {
                 var g = Glass.regular
                 if let tint {
-                    g = g.tint(tint.opacity(colorScheme == .dark ? 0.26 : 0.18))
+                    g = g.tint(tint.opacity(colorScheme == .dark ? 0.08 : 0.06))
                 }
                 if interactive {
                     g = g.interactive()
@@ -176,14 +193,15 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(colorScheme == .dark ? 0.28 : 0.55),
-                                    Color.white.opacity(0.05)
+                                    Color.white.opacity(colorScheme == .dark ? 0.16 : 0.45),
+                                    Color.white.opacity(0.04)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
-                            lineWidth: 0.7
+                            lineWidth: 0.65
                         )
+                        .allowsHitTesting(false)
                 )
         } else {
             content
@@ -191,16 +209,18 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
                     ZStack {
                         Capsule().fill(.ultraThinMaterial)
                         if let tint {
-                            Capsule().fill(tint.opacity(colorScheme == .dark ? 0.16 : 0.11))
+                            Capsule().fill(tint.opacity(colorScheme == .dark ? 0.06 : 0.05))
                         }
                     }
+                    .allowsHitTesting(false)
                 )
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            (tint ?? Color.white).opacity(colorScheme == .dark ? 0.28 : 0.40),
-                            lineWidth: 0.85
+                            Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10),
+                            lineWidth: 0.75
                         )
+                        .allowsHitTesting(false)
                 )
         }
     }
@@ -220,14 +240,14 @@ struct LiquidGlassBarModifier: ViewModifier {
                     } else {
                         Rectangle().fill(.ultraThinMaterial)
                         if let tint {
-                            tint.opacity(colorScheme == .dark ? 0.07 : 0.05)
+                            tint.opacity(colorScheme == .dark ? 0.025 : 0.02)
                         }
                     }
                 }
             )
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
                     .frame(height: 0.5)
             }
     }
@@ -237,13 +257,21 @@ struct GlassActionButtonModifier: ViewModifier {
     var prominent: Bool = false
     var tint: Color? = nil
 
+    private var normalizedAccent: Color? {
+        guard let tint else { return nil }
+        if tint == .red || tint == .green || tint == .orange {
+            return tint
+        }
+        return Color.accentColor
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
             if prominent {
                 content
                     .buttonStyle(.glassProminent)
-                    .tint(tint ?? .accentColor)
+                    .tint(normalizedAccent ?? .accentColor)
             } else {
                 content
                     .buttonStyle(.glass)
@@ -253,11 +281,11 @@ struct GlassActionButtonModifier: ViewModifier {
             if prominent {
                 content
                     .buttonStyle(.borderedProminent)
-                    .tint(tint ?? .accentColor)
+                    .tint(normalizedAccent ?? .accentColor)
             } else {
                 content
                     .buttonStyle(.bordered)
-                    .tint(tint)
+                    .tint(nil)
             }
         }
     }
@@ -300,32 +328,30 @@ struct GlassSectionHeader: View {
     let title: String
     let subtitle: String
     let systemImage: String
-    var tint: Color = .accentColor
+    var tint: Color = Color(hex: "#64748B")
 
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [tint.opacity(0.28), tint.opacity(0.10)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 40, height: 40)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 38, height: 38)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(tint.opacity(0.45), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(tint.opacity(0.08))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
                     )
                 Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.85))
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.title2.weight(.bold))
+                    .font(.title3.weight(.semibold))
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -349,5 +375,13 @@ extension View {
 
     func liquidGlassButton(prominent: Bool = false, tint: Color? = nil) -> some View {
         modifier(GlassActionButtonModifier(prominent: prominent, tint: tint))
+    }
+
+    func liquidGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        modifier(GlassIDIfAvailableModifier(id: id, namespace: namespace))
+    }
+
+    func softScrollEdgeEffect() -> some View {
+        modifier(SoftScrollEdgeIfAvailableModifier())
     }
 }

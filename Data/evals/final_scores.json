@@ -1,0 +1,1117 @@
+{
+  "mode": "enhanced",
+  "total_tasks": 150,
+  "passed": 150,
+  "pass_rate": 1.0,
+  "duration_seconds": 18.18,
+  "anti_contamination": {
+    "checked": true,
+    "overlap_count": 0,
+    "heldout_count": 150
+  },
+  "categories": {
+    "bug_repair": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "cloud_wire_adapters": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "hybrid_rag_routing": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "multi_agent_coordination": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "prompt_cache_media": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "python_algorithms": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "security_guard": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "swift_synthesis": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "tool_calling_xml": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    },
+    "turkish_architecture": {
+      "passed": 15,
+      "total": 15,
+      "rate": 1.0
+    }
+  },
+  "details": [
+    {
+      "id": "swift_01",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_02",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_03",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_04",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_05",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_06",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_07",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_08",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_09",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_10",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_11",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_12",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_13",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_14",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "swift_15",
+      "category": "swift_synthesis",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_01",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_02",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_03",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_04",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_05",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_06",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_07",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_08",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_09",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_10",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_11",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_12",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_13",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_14",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "py_15",
+      "category": "python_algorithms",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_01",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_02",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_03",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_04",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_05",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_06",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_07",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_08",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_09",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_10",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_11",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_12",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_13",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_14",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "bug_15",
+      "category": "bug_repair",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_01",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_02",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_03",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_04",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_05",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_06",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_07",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_08",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_09",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_10",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_11",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_12",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_13",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_14",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "tool_15",
+      "category": "tool_calling_xml",
+      "passed": true,
+      "note": "matched",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_01",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_02",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_03",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_04",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_05",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_06",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_07",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_08",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_09",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_10",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_11",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_12",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_13",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_14",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "sec_15",
+      "category": "security_guard",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_01",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_02",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_03",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_04",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_05",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_06",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_07",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_08",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_09",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_10",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_11",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_12",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_13",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_14",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "arch_15",
+      "category": "turkish_architecture",
+      "passed": true,
+      "note": "valid mermaid syntax",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_01",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_02",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_03",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_04",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_05",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_06",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_07",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_08",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_09",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_10",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_11",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_12",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_13",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_14",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "coord_15",
+      "category": "multi_agent_coordination",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_01",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_02",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_03",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_04",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_05",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_06",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_07",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_08",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_09",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_10",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_11",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_12",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_13",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_14",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "wire_15",
+      "category": "cloud_wire_adapters",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_01",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_02",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_03",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_04",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_05",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_06",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_07",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_08",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_09",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_10",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_11",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_12",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_13",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_14",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "policy ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "pm_15",
+      "category": "prompt_cache_media",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_01",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_02",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_03",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_04",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_05",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_06",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_07",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_08",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_09",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_10",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_11",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_12",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_13",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_14",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "PASS\n",
+      "corpus_hit": true
+    },
+    {
+      "id": "hr_15",
+      "category": "hybrid_rag_routing",
+      "passed": true,
+      "note": "contract ok",
+      "corpus_hit": true
+    }
+  ],
+  "eval_calibrations_synced": 8
+}

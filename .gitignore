@@ -10,7 +10,8 @@ xcuserdata/
 
 # Python virtual environment, caches & runtime scratch
 swarms-runtime/.venv/
-swarms-runtime/__pycache__/
+__pycache__/
+**/__pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
@@ -18,6 +19,12 @@ swarms-runtime/workspace/
 
 # Local backups, graphify generated artifacts, OS metadata & logs
 .clawoffice-backups/
+.clawoffice-sandbox/
+Data/raw/
+Data/curated/
+Data/models/
+Data/runtime/
+Data/*.sqlite*
 graphify-out/
 .DS_Store
 *.log

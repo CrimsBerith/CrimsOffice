@@ -394,9 +394,8 @@ private struct MarkdownCodeBlockView: View {
                 .background(Color.white.opacity(0.04))
 
                 if isExpanded {
-                    let codeText = Text(code)
+                    let codeText = Text(Self.highlightedCode(code, language: language))
                         .font(.system(size: compact ? 11 : 11.5, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.86, green: 0.94, blue: 1.0))
                         .textSelection(.enabled)
                         .padding(compact ? 8 : 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -414,5 +413,32 @@ private struct MarkdownCodeBlockView: View {
                 }
             }
         }
+    }
+
+    private static func highlightedCode(_ source: String, language: String) -> AttributedString {
+        var attr = AttributedString(source)
+        attr.foregroundColor = Color(red: 0.86, green: 0.94, blue: 1.0)
+        guard source.count <= 12_000 else { return attr }
+
+        let ns = source as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        func paint(_ pattern: String, color: Color, options: NSRegularExpression.Options = []) {
+            guard let rx = try? NSRegularExpression(pattern: pattern, options: options) else { return }
+            for m in rx.matches(in: source, range: fullRange) {
+                if let swiftRange = Range(m.range, in: source),
+                   let attrStart = AttributedString.Index(swiftRange.lowerBound, within: attr),
+                   let attrEnd = AttributedString.Index(swiftRange.upperBound, within: attr) {
+                    attr[attrStart..<attrEnd].foregroundColor = color
+                }
+            }
+        }
+
+        // Keywords, numeric literals, strings, and comments for legible smoked-glass syntax contrast
+        paint(#"\b(?:func|struct|class|enum|actor|protocol|extension|let|var|if|else|guard|return|for|while|switch|case|break|continue|async|await|try|catch|throw|throws|import|private|public|internal|static|final|override|def|class|from|yield|with|lambda|const|function|export)\b"#, color: Color(red: 0.98, green: 0.56, blue: 0.82))
+        paint(#"\b\d+(?:\.\d+)?\b"#, color: Color(red: 0.99, green: 0.78, blue: 0.45))
+        paint(#""(?:\\.|[^"\\])*""#, color: Color(red: 0.62, green: 0.94, blue: 0.66))
+        paint(#"(?://|#).*$"#, color: Color(red: 0.56, green: 0.65, blue: 0.78), options: [.anchorsMatchLines])
+        return attr
     }
 }

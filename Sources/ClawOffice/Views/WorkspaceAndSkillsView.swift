@@ -37,15 +37,14 @@ struct WorkspaceAndSkillsView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .teal)
+            AmbientGlassBackdrop()
             HSplitView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         GlassSectionHeader(
                             title: "OpenClaw Bellek & AGENTS.md",
                             subtitle: engine.openClawHomePath,
-                            systemImage: "brain.head.profile",
-                            tint: .teal
+                            systemImage: "brain.fill"
                         )
                         Spacer()
                         Toggle("AGENTS.md Enjekte", isOn: Binding(
@@ -61,7 +60,7 @@ struct WorkspaceAndSkillsView: View {
                                     Button(fname == selectedDoc && isDirty ? "\(fname) •" : fname) {
                                         switchToDoc(fname)
                                     }
-                                    .liquidGlassButton(prominent: selectedDoc == fname, tint: .teal)
+                                    .liquidGlassButton(prominent: selectedDoc == fname)
                                     .controlSize(.small)
                                 }
                             }
@@ -79,7 +78,7 @@ struct WorkspaceAndSkillsView: View {
                             saveCurrentDoc()
                         }
                         .keyboardShortcut("s", modifiers: .command)
-                        .liquidGlassButton(prominent: true, tint: .teal)
+                        .liquidGlassButton(prominent: true)
                         .disabled(!isDirty)
 
                         Button("Proje Köküne AGENTS.md Oluştur") {
@@ -302,14 +301,13 @@ struct WorkspaceAndSkillsView: View {
 
     private var skillWorkbenchSheet: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .teal)
+            AmbientGlassBackdrop()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     GlassSectionHeader(
                         title: "Skill Workbench (SKILL.md Atölyesi)",
                         subtitle: "\(engine.openClawHomePath)/skills",
-                        systemImage: "sparkles.square.filled.on.square",
-                        tint: .teal
+                        systemImage: "sparkles.square.filled.on.square"
                     )
                     HStack(spacing: 8) {
                         TextField("Slug (ör: swift-release-check)", text: $wbSlug).textFieldStyle(.roundedBorder)

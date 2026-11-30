@@ -9,21 +9,20 @@ struct PowerToolsAndGraphView: View {
 
     var body: some View {
         ZStack {
-            AmbientGlassBackdrop(accent: .cyan)
+            AmbientGlassBackdrop()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack {
                         GlassSectionHeader(
                             title: "Power Stack — RTK AI · Caveman · Graphify",
                             subtitle: "Token maliyetini %60-90 azaltan araçları tek tıkla kurun, projeyi bilgi grafına dönüştürün ve ajanlara bağlayın.",
-                            systemImage: "bolt.shield.fill",
-                            tint: .cyan
+                            systemImage: "bolt.shield.fill"
                         )
                         Spacer()
                         Button { pickWorkspaceFolder() } label: {
                             Label("Proje Klasörü Seç", systemImage: "folder.badge.gearshape")
                         }
-                        .liquidGlassButton(prominent: true, tint: .cyan)
+                        .liquidGlassButton(prominent: true)
                     }
 
                     Text("Aktif Proje Klasörü: \(engine.workspacePath)")
@@ -56,11 +55,11 @@ struct PowerToolsAndGraphView: View {
                                         .padding(10)
                                 }
                                 .frame(height: 155)
-                                .foregroundStyle(Color(red: 0.48, green: 0.94, blue: 0.60))
+                                .foregroundStyle(.primary.opacity(0.9))
                             }
                         }
                         .padding(16)
-                        .liquidGlassCard(cornerRadius: 18)
+                        .liquidGlassCard(cornerRadius: 16)
                     }
                 }
                 .padding(22)
@@ -71,12 +70,12 @@ struct PowerToolsAndGraphView: View {
     private var cavemanCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: "bolt.shield.fill").foregroundStyle(.purple).font(.title3)
+                Image(systemName: "bolt.shield.fill").foregroundStyle(.secondary).font(.title3)
                 Text("Caveman Modu").font(.headline)
                 Spacer()
                 Text(engine.cavemanMode.rawValue)
                     .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 3)
-                    .liquidGlassCapsule(tint: .purple, interactive: false)
+                    .liquidGlassCapsule(interactive: false)
             }
             Text("Kullanıcı promptuna dokunmadan ajan çıktısını %35-80 kısaltır; kod, araç etiketleri, yollar ve olumsuzluklar (değil/not) birebir korunur.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -89,18 +88,22 @@ struct PowerToolsAndGraphView: View {
             }.pickerStyle(.segmented)
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlassCard(cornerRadius: 18, tint: .purple)
+        .liquidGlassCard(cornerRadius: 16)
     }
 
     private var rtkCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: "flame.fill").foregroundStyle(.orange).font(.title3)
+                Image(systemName: "terminal.fill").foregroundStyle(.secondary).font(.title3)
                 Text("RTK AI (Rust Token Killer)").font(.headline)
                 Spacer()
-                Text(engine.cliStatus.rtkInstalled ? "Kurulu" : "Kurulu Değil")
-                    .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 3)
-                    .liquidGlassCapsule(tint: engine.cliStatus.rtkInstalled ? .green : .orange, interactive: false)
+                HStack(spacing: 4) {
+                    Circle().fill(engine.cliStatus.rtkInstalled ? Color.green : Color.orange).frame(width: 6, height: 6)
+                    Text(engine.cliStatus.rtkInstalled ? "Kurulu" : "Kurulu Değil")
+                        .font(.caption2.weight(.medium))
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .liquidGlassCapsule(interactive: false)
             }
             Text("`git`, `ls`, `swift`, `cargo`, `npm`, `pytest` çıktılarını filtreleyerek %60-90 giriş tokenı tasarrufu sağlar.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -113,7 +116,7 @@ struct PowerToolsAndGraphView: View {
             HStack(spacing: 8) {
                 if !engine.cliStatus.rtkInstalled {
                     Button("Homebrew ile Kur") { runCLI("brew install rtk") }
-                        .liquidGlassButton(prominent: true, tint: .orange).disabled(isRunningCLI)
+                        .liquidGlassButton(prominent: true).disabled(isRunningCLI)
                 } else {
                     Button("Tasarruf Raporu (rtk gain)") { runCLI("rtk gain") }
                         .liquidGlassButton(prominent: false).disabled(isRunningCLI)
@@ -126,22 +129,26 @@ struct PowerToolsAndGraphView: View {
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlassCard(cornerRadius: 18, tint: .orange)
+        .liquidGlassCard(cornerRadius: 16)
     }
 
     private var graphifyStudioCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(.cyan).font(.title3)
+                Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(.secondary).font(.title3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Graphify Bilgi Grafı Stüdyosu").font(.headline)
                     Text("Projeyi `graphify-out/GRAPH_REPORT.md` + `graph.json` bilgi grafına çevirir; ajanlar dev kod tabanlarını çok az tokenla anlar.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(engine.cliStatus.graphifyInstalled ? "CLI Hazır" : "Kurulmadı")
-                    .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 3)
-                    .liquidGlassCapsule(tint: engine.cliStatus.graphifyInstalled ? .green : .orange, interactive: false)
+                HStack(spacing: 4) {
+                    Circle().fill(engine.cliStatus.graphifyInstalled ? Color.green : Color.orange).frame(width: 6, height: 6)
+                    Text(engine.cliStatus.graphifyInstalled ? "CLI Hazır" : "Kurulmadı")
+                        .font(.caption2.weight(.medium))
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .liquidGlassCapsule(interactive: false)
             }
 
             Toggle("GRAPH_REPORT.md Özetini Ajan Bağlamına Otomatik Enjekte Et", isOn: Binding(
@@ -155,10 +162,10 @@ struct PowerToolsAndGraphView: View {
                         Button("Graphify Kur") {
                             let cmd = engine.cliStatus.uvInstalled ? "uv tool install \"graphifyy[mcp]\"" : "pip3 install \"graphifyy[mcp]\""
                             runCLI(cmd)
-                        }.liquidGlassButton(prominent: true, tint: .cyan).disabled(isRunningCLI)
+                        }.liquidGlassButton(prominent: true).disabled(isRunningCLI)
                     }
                     Button("Projeyi Graphify Et") { runCLI("graphify update . --force") }
-                        .liquidGlassButton(prominent: true, tint: .cyan).disabled(isRunningCLI)
+                        .liquidGlassButton(prominent: true).disabled(isRunningCLI)
                     Button("Artımlı Güncelle") { runCLI("graphify update .") }
                         .liquidGlassButton(prominent: false).disabled(isRunningCLI)
                     Button("OpenClaw'a Bağla") { runCLI("graphify claw install") }
@@ -249,6 +256,7 @@ struct GraphCanvasView: View {
 
     @State private var selectedNodeId: String? = nil
     @State private var zoomScale: CGFloat = 1.0
+    @State private var baseZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var dragBaseOffset: CGSize = .zero
 
@@ -343,7 +351,10 @@ struct GraphCanvasView: View {
                 .simultaneousGesture(
                     MagnificationGesture()
                         .onChanged { scale in
-                            zoomScale = min(2.2, max(0.6, scale))
+                            zoomScale = min(2.4, max(0.55, baseZoomScale * scale))
+                        }
+                        .onEnded { _ in
+                            baseZoomScale = zoomScale
                         }
                 )
 
@@ -356,21 +367,32 @@ struct GraphCanvasView: View {
                             .background(Color.black.opacity(0.65), in: Capsule())
                     }
                     Spacer()
-                    Button { zoomScale = max(0.6, zoomScale - 0.2) } label: {
+                    Button {
+                        zoomScale = max(0.55, zoomScale - 0.2)
+                        baseZoomScale = zoomScale
+                    } label: {
                         Image(systemName: "minus.magnifyingglass").font(.system(size: 10))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white.opacity(0.8))
                     .accessibilityLabel("Grafiği uzaklaştır")
                     .help("Grafiği uzaklaştır")
-                    Button { zoomScale = 1.0; panOffset = .zero; dragBaseOffset = .zero } label: {
+                    Button {
+                        zoomScale = 1.0
+                        baseZoomScale = 1.0
+                        panOffset = .zero
+                        dragBaseOffset = .zero
+                    } label: {
                         Image(systemName: "arrow.counterclockwise").font(.system(size: 10))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white.opacity(0.8))
                     .accessibilityLabel("Grafiği sıfırla")
                     .help("Yakınlaştırma ve konumu sıfırla")
-                    Button { zoomScale = min(2.2, zoomScale + 0.2) } label: {
+                    Button {
+                        zoomScale = min(2.4, zoomScale + 0.2)
+                        baseZoomScale = zoomScale
+                    } label: {
                         Image(systemName: "plus.magnifyingglass").font(.system(size: 10))
                     }
                     .buttonStyle(.plain)

@@ -119,6 +119,24 @@ struct SwarmsRunTelemetry: Codable, Sendable, Equatable {
     }
 }
 
+struct SwarmsArtifactPayload: Codable, Sendable, Equatable {
+    var kind: String
+    var source: String
+    var agentName: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case source
+        case agentName = "agent_name"
+    }
+
+    init(kind: String, source: String, agentName: String = "") {
+        self.kind = kind
+        self.source = source
+        self.agentName = agentName
+    }
+}
+
 struct SwarmsRunResult: Codable, Sendable {
     var runId: String
     var swarmType: String
@@ -127,6 +145,10 @@ struct SwarmsRunResult: Codable, Sendable {
     var finalOutput: String
     var steps: [SwarmsStepResult]
     var telemetry: SwarmsRunTelemetry?
+    var editedFiles: [String] = []
+    var artifacts: [SwarmsArtifactPayload] = []
+    var usageUSD: Double = 0.0
+    var totalCachedTokens: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case runId = "run_id"
@@ -136,6 +158,47 @@ struct SwarmsRunResult: Codable, Sendable {
         case finalOutput = "final_output"
         case steps
         case telemetry
+        case editedFiles = "edited_files"
+        case artifacts
+        case usageUSD = "usage_usd"
+        case totalCachedTokens = "total_cached_tokens"
+    }
+
+    init(
+        runId: String,
+        swarmType: String,
+        status: String,
+        durationMs: Int,
+        finalOutput: String,
+        steps: [SwarmsStepResult],
+        telemetry: SwarmsRunTelemetry? = nil,
+        editedFiles: [String] = [],
+        artifacts: [SwarmsArtifactPayload] = []
+    ) {
+        self.runId = runId
+        self.swarmType = swarmType
+        self.status = status
+        self.durationMs = durationMs
+        self.finalOutput = finalOutput
+        self.steps = steps
+        self.telemetry = telemetry
+        self.editedFiles = editedFiles
+        self.artifacts = artifacts
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.runId = (try? c.decode(String.self, forKey: .runId)) ?? ""
+        self.swarmType = (try? c.decode(String.self, forKey: .swarmType)) ?? "SequentialWorkflow"
+        self.status = (try? c.decode(String.self, forKey: .status)) ?? "completed"
+        self.durationMs = (try? c.decode(Int.self, forKey: .durationMs)) ?? 0
+        self.finalOutput = (try? c.decode(String.self, forKey: .finalOutput)) ?? ""
+        self.steps = (try? c.decode([SwarmsStepResult].self, forKey: .steps)) ?? []
+        self.telemetry = try? c.decodeIfPresent(SwarmsRunTelemetry.self, forKey: .telemetry)
+        self.editedFiles = (try? c.decodeIfPresent([String].self, forKey: .editedFiles)) ?? []
+        self.artifacts = (try? c.decodeIfPresent([SwarmsArtifactPayload].self, forKey: .artifacts)) ?? []
+        self.usageUSD = (try? c.decodeIfPresent(Double.self, forKey: .usageUSD)) ?? 0.0
+        self.totalCachedTokens = (try? c.decodeIfPresent(Int.self, forKey: .totalCachedTokens)) ?? 0
     }
 }
 
@@ -168,6 +231,8 @@ struct SwarmsAgentPayload: Codable, Sendable {
     var modelName: String
     var temperature: Double
     var role: String
+    var modelSelectionMode: String = "lockedWithFallback"
+    var enableLocalTools: Bool = true
     var provider: SwarmsProviderPayload
     var fallbackProvider: SwarmsProviderPayload?
     var fallbackProviders: [SwarmsProviderPayload]
@@ -179,6 +244,8 @@ struct SwarmsAgentPayload: Codable, Sendable {
         case modelName = "model_name"
         case temperature
         case role
+        case modelSelectionMode = "model_selection_mode"
+        case enableLocalTools = "enable_local_tools"
         case provider
         case fallbackProvider = "fallback_provider"
         case fallbackProviders = "fallback_providers"
@@ -213,6 +280,10 @@ struct SwarmsRunRequestPayload: Codable, Sendable {
     var agents: [SwarmsAgentPayload]
     var director: SwarmsAgentPayload?
     var retryPolicy: SwarmsRetryPolicy?
+    var blackboardSummary: String = ""
+    var ragSnippets: [String] = []
+    var budgetMaxUSD: Double = 0.50
+    var enableZDR: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case task
@@ -224,6 +295,10 @@ struct SwarmsRunRequestPayload: Codable, Sendable {
         case agents
         case director
         case retryPolicy = "retry_policy"
+        case blackboardSummary = "blackboard_summary"
+        case ragSnippets = "rag_snippets"
+        case budgetMaxUSD = "budget_max_usd"
+        case enableZDR = "enable_zdr"
     }
 }
 
@@ -246,7 +321,7 @@ enum SwarmsRuntimeError: LocalizedError {
 enum SwarmsRuntimeService {
     static let defaultBaseURL = "http://127.0.0.1:8765"
     static let launchAgentLabel = "com.clawoffice.swarms"
-    static let expectedBridgeVersion = "2026.11.26.2"
+    static let expectedBridgeVersion = "2026.11.30.2"
 
     private static let healthSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -264,8 +339,45 @@ enum SwarmsRuntimeService {
         return URLSession(configuration: cfg)
     }()
 
+    private static let authTokenLock = NSLock()
+
+    static func authTokenFileURL(baseDirectory: URL? = nil) -> URL {
+        let dir = baseDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".openclaw/swarms-runtime")
+        return dir.appendingPathComponent(".auth-token")
+    }
+
+    static func loadOrCreateAuthToken(baseDirectory: URL? = nil) -> String {
+        authTokenLock.lock()
+        defer { authTokenLock.unlock() }
+        let url = authTokenFileURL(baseDirectory: baseDirectory)
+        let fm = FileManager.default
+        if let existing = try? String(contentsOf: url, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           existing.count >= 32 {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return existing
+        }
+        var rng = SystemRandomNumberGenerator()
+        let bytes = (0..<32).map { _ in UInt8.random(in: 0...255, using: &rng) }
+        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        _ = fm.createFile(atPath: url.path, contents: Data((token + "\n").utf8), attributes: [.posixPermissions: 0o600])
+        return token
+    }
+
+    private static func normalizedBaseURL(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private static func applyBearerAuth(_ req: inout URLRequest) {
+        req.setValue("Bearer \(loadOrCreateAuthToken())", forHTTPHeaderField: "Authorization")
+    }
+
     static func checkHealth(baseURL: String = defaultBaseURL) async -> SwarmsDaemonHealth? {
-        guard let url = URL(string: "\(baseURL)/health") else { return nil }
+        let base = normalizedBaseURL(baseURL)
+        guard let url = URL(string: "\(base)/health") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 2.5)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
@@ -280,9 +392,11 @@ enum SwarmsRuntimeService {
     }
 
     static func fetchRecentRuns(baseURL: String = defaultBaseURL) async -> SwarmsRunsListResponse? {
-        guard let url = URL(string: "\(baseURL)/v1/swarm/runs") else { return nil }
+        let base = normalizedBaseURL(baseURL)
+        guard let url = URL(string: "\(base)/v1/swarm/runs") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 3.0)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyBearerAuth(&req)
         do {
             let (data, resp) = try await healthSession.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -298,7 +412,8 @@ enum SwarmsRuntimeService {
         _ payload: SwarmsRunRequestPayload,
         baseURL: String = defaultBaseURL
     ) async throws -> SwarmsRunResult {
-        guard let url = URL(string: "\(baseURL)/v1/swarm/run") else {
+        let base = normalizedBaseURL(baseURL)
+        guard let url = URL(string: "\(base)/v1/swarm/run") else {
             throw SwarmsRuntimeError.invalidEndpoint(baseURL)
         }
         var req = URLRequest(url: url, timeoutInterval: 600)
@@ -306,13 +421,14 @@ enum SwarmsRuntimeService {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("CrimsOffice/4.0", forHTTPHeaderField: "User-Agent")
+        applyBearerAuth(&req)
         req.httpBody = try JSONEncoder().encode(payload)
 
         let (data, resp) = try await runSession.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let errMsg = obj["error"] as? String {
+               let errMsg = (obj["error"] as? String) ?? (obj["detail"] as? String) {
                 throw SwarmsRuntimeError.serverError(status, errMsg)
             }
             let text = String(decoding: data, as: UTF8.self)
@@ -322,9 +438,13 @@ enum SwarmsRuntimeService {
     }
 
     static func cancelRun(runId: String, baseURL: String = defaultBaseURL) async {
-        guard !runId.isEmpty, let url = URL(string: "\(baseURL)/v1/swarm/cancel/\(runId)") else { return }
+        let base = normalizedBaseURL(baseURL)
+        guard !runId.isEmpty,
+              let encodedId = runId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(base)/v1/swarm/cancel/\(encodedId)") else { return }
         var req = URLRequest(url: url, timeoutInterval: 3.0)
         req.httpMethod = "POST"
+        applyBearerAuth(&req)
         _ = try? await healthSession.data(for: req)
     }
 
@@ -380,6 +500,7 @@ enum SwarmsRuntimeService {
         providerStatuses: [UUID: ProviderHealthStatus] = [:],
         providerCooldowns: [UUID: Date] = [:],
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics] = [:],
+        enableLocalTools: Bool = true,
         now: Date = Date()
     ) -> [SwarmsAgentPayload] {
         func isProviderCooled(_ id: UUID) -> Bool {
@@ -442,13 +563,13 @@ enum SwarmsRuntimeService {
                 primary = altProvider
             }
 
-            // Pick a healthy non-cooled, non-busy, batch-distinct model when its configured model is unusable or collides in this batch
+            // Skip fallback overrides/diversification when agent is locked
             var resolvedModel = candidatePrimaryModel
-            if resolvedModel.isEmpty || !providerSupportsModel(primary, modelId: resolvedModel) {
+            if resolvedModel.isEmpty || (agent.modelSelectionMode != .locked && !providerSupportsModel(primary, modelId: resolvedModel)) {
                 resolvedModel = primary.defaultModel.isEmpty ? (primary.uniqueModels.first ?? "deepseek-v4.1-flash") : primary.defaultModel
             }
-            let modelNeedsDiversification = assignedModelsInBatch.contains(resolvedModel.lowercased())
-            if isModelCooled(primary.id, resolvedModel) || inFlight(primary.id, resolvedModel) > 0 || modelNeedsDiversification {
+            let modelNeedsDiversification = agent.modelSelectionMode == .auto && assignedModelsInBatch.contains(resolvedModel.lowercased())
+            if agent.modelSelectionMode != .locked && (isModelCooled(primary.id, resolvedModel) || inFlight(primary.id, resolvedModel) > 0 || modelNeedsDiversification) {
                 let candidates = agent.fallbackModelIds + primary.uniqueModels.filter { ModelRouter.isChatCapableModel($0) }
                 if let idleUnique = candidates.first(where: { m in
                     providerSupportsModel(primary, modelId: m)
@@ -526,9 +647,11 @@ enum SwarmsRuntimeService {
                 modelName: resolvedModel,
                 temperature: agent.temperature,
                 role: inferSwarmRole(for: agent),
+                modelSelectionMode: agent.modelSelectionMode.rawValue,
+                enableLocalTools: enableLocalTools,
                 provider: makeProviderPayload(primary, overrideModel: resolvedModel, fallbackModels: primaryFallbacks),
-                fallbackProvider: fbPayloads.first,
-                fallbackProviders: fbPayloads
+                fallbackProvider: agent.modelSelectionMode == .locked ? nil : fbPayloads.first,
+                fallbackProviders: agent.modelSelectionMode == .locked ? [] : fbPayloads
             ))
         }
         return payloads
@@ -650,6 +773,8 @@ enum SwarmsRuntimeService {
                 <string>false</string>
                 <key>LITELLM_LOG</key>
                 <string>ERROR</string>
+                <key>SWARMS_AUTH_TOKEN</key>
+                <string>\(loadOrCreateAuthToken())</string>
                 <key>WORKSPACE_DIR</key>
                 <string>\(wsDir)</string>
             </dict>
@@ -658,6 +783,7 @@ enum SwarmsRuntimeService {
         """
         do {
             try plistContent.write(to: plistURL, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: plistURL.path)
             return true
         } catch {
             return false
@@ -680,8 +806,11 @@ enum SwarmsRuntimeService {
         let plistURL = launchAgentPlistURL()
         _ = installLaunchAgentPlistIfPossible(workspacePath: workspacePath)
 
+        // Ensure no stale or hung bridge process holds 127.0.0.1:8765 before LaunchAgent starts
+        let uid = getuid()
+        await cleanupStaleBridgeProcesses()
         if FileManager.default.fileExists(atPath: plistURL.path) {
-            let uid = getuid()
+            _ = await runLaunchctl(["bootout", "gui/\(uid)/\(launchAgentLabel)"])
             _ = await runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
             _ = await runLaunchctl(["kickstart", "-k", "gui/\(uid)/\(launchAgentLabel)"])
 
@@ -724,13 +853,21 @@ enum SwarmsRuntimeService {
         env["WORKSPACE_DIR"] = safeWs
         env["SWARMS_TELEMETRY_ENABLED"] = "false"
         env["LITELLM_LOG"] = "ERROR"
+        env["SWARMS_AUTH_TOKEN"] = loadOrCreateAuthToken()
+        env["SWARMS_WATCH_PPID"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["HOME"] = home
         p.environment = env
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        return (try? p.run()) != nil
+        guard (try? p.run()) != nil else { return false }
+        ProcessSupervisor.shared.register(
+            pid: p.processIdentifier,
+            label: "swarms_bridge",
+            expectedExecutableSubstring: "python"
+        )
+        return true
     }
 
     static func restartDaemon(workspacePath: String) async -> (online: Bool, health: SwarmsDaemonHealth?, message: String) {
@@ -738,7 +875,7 @@ enum SwarmsRuntimeService {
         let plistURL = launchAgentPlistURL()
         let uid = getuid()
         _ = await runLaunchctl(["bootout", "gui/\(uid)/\(launchAgentLabel)"])
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        await cleanupStaleBridgeProcesses()
         _ = await runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
         _ = await runLaunchctl(["kickstart", "-k", "gui/\(uid)/\(launchAgentLabel)"])
 
@@ -749,6 +886,35 @@ enum SwarmsRuntimeService {
             }
         }
         return (false, nil, "Swarms yeniden başlatılamadı.")
+    }
+
+    private static func runPkill(arguments: [String]) async -> Int32 {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .utility).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                proc.arguments = arguments
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    cont.resume(returning: proc.terminationStatus)
+                } catch {
+                    cont.resume(returning: -1)
+                }
+            }
+        }
+    }
+
+    private static func cleanupStaleBridgeProcesses() async {
+        let termStatus = await runPkill(arguments: ["-TERM", "-f", "swarms_bridge\\.py --host"])
+        if termStatus == 0 {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            _ = await runPkill(arguments: ["-KILL", "-f", "swarms_bridge\\.py --host"])
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
     }
 
     private static func runLaunchctl(_ args: [String]) async -> Int32 {
