@@ -51,7 +51,11 @@ final class Phase0SecurityTests: XCTestCase {
             models: ["model-a"],
             defaultModel: "model-a"
         )
-        let kc = KeychainStore(service: "com.clawoffice.tests.prov.\(UUID().uuidString)", disableInteraction: true)
+        let kc = KeychainStore(
+            service: "com.clawoffice.tests.prov.\(UUID().uuidString)",
+            disableInteraction: true,
+            vaultDirectory: tmpRoot.appendingPathComponent("prov-kc-vault", isDirectory: true)
+        )
         let cfgURL = tmpRoot.appendingPathComponent("prov-vault/config-v4.json")
         let store = ConfigStore(fileURL: cfgURL, keychain: kc)
         var cfg = AppConfig.makeDefault()
@@ -194,16 +198,64 @@ final class Phase0SecurityTests: XCTestCase {
         XCTAssertNotNil(PowerShellTools.resolveSafeURL(tmpProbe, workspacePath: ws.path, forWrite: false))
         XCTAssertNil(PowerShellTools.resolveSafeURL(tmpProbe, workspacePath: ws.path, forWrite: true))
 
-        // Writing into ~/.openclaw/identity/device.json is denied
+        // Writing into ~/.openclaw/identity/device.json is denied, and secret/vault files are denied even on read
         XCTAssertNil(PowerShellTools.resolveSafeURL("~/.openclaw/identity/device.json", workspacePath: ws.path, forWrite: true))
+        XCTAssertNil(PowerShellTools.resolveSafeURL("~/.openclaw/identity/device.json", workspacePath: ws.path, forWrite: false))
+        XCTAssertNil(PowerShellTools.resolveSafeURL("~/.openclaw/openclaw.json", workspacePath: ws.path, forWrite: false))
+        XCTAssertNil(PowerShellTools.resolveSafeURL("~/.openclaw/swarms-runtime/.auth-token", workspacePath: ws.path, forWrite: false))
+        XCTAssertNil(PowerShellTools.resolveSafeURL("~/.openclaw/.secrets.key", workspacePath: ws.path, forWrite: false))
+        XCTAssertNil(PowerShellTools.resolveSafeURL(".secrets.vault", workspacePath: ws.path, forWrite: false))
+        XCTAssertNil(PowerShellTools.resolveSafeURL("~/.ssh/id_rsa", workspacePath: ws.path, forWrite: false))
 
         // Shell guards
         XCTAssertFalse(PowerShellTools.isReadOnlySafeShellCommand("tail -f server.log"))
         XCTAssertFalse(PowerShellTools.isReadOnlySafeShellCommand("git -c core.sshCommand=evil status"))
         XCTAssertFalse(PowerShellTools.isReadOnlySafeShellCommand("cat ~/.openclaw/swarms-runtime/.auth-token"))
+        XCTAssertFalse(PowerShellTools.isReadOnlySafeShellCommand("cat $HOME/.openclaw/openclaw.json"))
+        XCTAssertFalse(PowerShellTools.isReadOnlySafeShellCommand("cat .secrets.key"))
         XCTAssertTrue(PowerShellTools.isReadOnlySafeShellCommand("git status"))
         XCTAssertTrue(PowerShellTools.isBlockedShellCommand("env sudo whoami"))
+        XCTAssertTrue(PowerShellTools.isBlockedShellCommand(#"\rm -rf Sources"#))
+        XCTAssertTrue(PowerShellTools.isBlockedShellCommand("cat ~/.openclaw/.secrets.key"))
         XCTAssertTrue(PowerShellTools.isBlockedShellCommand("chmod -R 777 /tmp/foo"))
+
+        // Browser SSRF extensions (.localhost subdomains, CGNAT, reserved multicast)
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://app.localhost:3000/")!, allowLocalNetwork: false).allowed)
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://100.64.0.1/")!, allowLocalNetwork: false).allowed)
+        XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://224.0.0.1/")!, allowLocalNetwork: false).allowed)
+    }
+
+    func testReadOnlyModeBlocksMutatingConnectorRESTActions() async {
+        let restConn = ServiceConnector(
+            slug: "rest-test",
+            name: "REST Test",
+            category: "Test",
+            description: "REST API",
+            transport: .restAPI,
+            endpointOrCommand: "https://api.example.com",
+            authType: .none
+        )
+        let provs = APIProviderConfig.defaultProviders()
+        let atlas = OfficeAgent(
+            name: "Atlas", title: "Mimar", emoji: "🧠", avatarAsset: "bikini_crimson",
+            symbolName: "cpu", accentHex: "#E11D48", providerId: provs[0].id, modelId: "auto",
+            systemPrompt: "Lead", deskPosition: Point2D(x: 0.5, y: 0.2), currentPosition: Point2D(x: 0.5, y: 0.2)
+        )
+        let roEngine = OfficeEngine(
+            persistConfig: false,
+            customProviders: provs,
+            customAgents: [atlas]
+        )
+        roEngine.allowFileWrites = false
+        roEngine.connectors = [restConn]
+        let postBlocked = await roEngine.executeEcosystemOrBrowserTool(
+            name: "use_connector",
+            argument: #"rest-test|||POST /items|||{"a":1}"#,
+            agentId: roEngine.agents[0].id,
+            agentName: "Atlas"
+        )
+        XCTAssertFalse(postBlocked.succeeded)
+        XCTAssertTrue(postBlocked.output.contains("Salt-okunur modda REST yazma/silme isteği"))
     }
 
     func testEd25519PKCS8v2Andv1SigningAndSwarmsAuthToken() throws {

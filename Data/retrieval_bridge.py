@@ -8,6 +8,7 @@ deterministic lexical+hash projection fallback so Swift retrieval always degrade
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import hashlib
 import hmac
@@ -27,6 +28,8 @@ os.environ.setdefault("HF_HOME", str(MODELS_DIR))
 os.environ.setdefault("HF_HUB_CACHE", str(MODELS_DIR))
 os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(MODELS_DIR))
 os.environ.setdefault("TORCH_HOME", str(MODELS_DIR))
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 DEFAULT_HOST = os.environ.get("RETRIEVAL_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("RETRIEVAL_PORT", "8766"))
@@ -63,6 +66,7 @@ class LazyRetrievalEngine:
         self._reranker: Any = None
         self._last_used_at: float = 0.0
         self._backend_mode: str = "unloaded"
+        self._warming: bool = False
 
     def _touch(self) -> None:
         self._last_used_at = time.time()
@@ -146,21 +150,43 @@ class LazyRetrievalEngine:
     def rerank(self, query: str, documents: List[str], top_k: int = 8) -> Dict[str, Any]:
         with self._lock:
             self._touch()
-            reranker = self._ensure_reranker()
-            if reranker is not None and documents:
-                import torch  # type: ignore
+            use_cross = os.environ.get("RETRIEVAL_USE_CROSS_ENCODER") == "1"
+            if use_cross:
+                reranker = self._ensure_reranker()
+                if reranker is not None and documents:
+                    import torch  # type: ignore
 
-                tok, mdl, dev = reranker
-                pairs = [(query, doc) for doc in documents]
-                enc = tok(pairs, padding=True, truncation=True, max_length=512, return_tensors="pt").to(dev)
-                with torch.no_grad():
-                    logits = mdl(**enc).logits.squeeze(-1)
-                    probs = torch.sigmoid(logits).detach().cpu().tolist()
-                if isinstance(probs, float):
-                    probs = [probs]
-                scored = [{"index": idx, "score": round(float(sc), 5)} for idx, sc in enumerate(probs)]
+                    tok, mdl, dev = reranker
+                    probs_all: List[float] = []
+                    batch_size = 12
+                    with torch.inference_mode():
+                        for start in range(0, len(documents), batch_size):
+                            slice_docs = documents[start : start + batch_size]
+                            pairs = [(query, doc) for doc in slice_docs]
+                            enc = tok(pairs, padding=True, truncation=True, max_length=384, return_tensors="pt").to(dev)
+                            logits = mdl(**enc).logits.squeeze(-1)
+                            probs = torch.sigmoid(logits).detach().cpu().tolist()
+                            if isinstance(probs, float):
+                                probs_all.append(probs)
+                            else:
+                                probs_all.extend(float(p) for p in probs)
+                    scored = [{"index": idx, "score": round(sc, 5)} for idx, sc in enumerate(probs_all)]
+                    scored.sort(key=lambda x: (-x["score"], x["index"]))
+                    return {"model": RERANK_MODEL_ID, "backend": self._backend_mode, "results": scored[:top_k]}
+
+            embedder = self._ensure_embedder()
+            if embedder is not None and documents:
+                instruct_q = (
+                    "Instruct: Given a software engineering or Turkish technical query, "
+                    "retrieve relevant coding guidance, architecture docs, or bug recipes.\n"
+                    f"Query: {query}"
+                )
+                q_emb = embedder.encode([instruct_q], normalize_embeddings=True)[0]
+                d_embs = embedder.encode(documents, batch_size=16, normalize_embeddings=True)
+                sims = (d_embs @ q_emb).tolist()
+                scored = [{"index": idx, "score": round(float(sc), 5)} for idx, sc in enumerate(sims)]
                 scored.sort(key=lambda x: (-x["score"], x["index"]))
-                return {"model": RERANK_MODEL_ID, "backend": self._backend_mode, "results": scored[:top_k]}
+                return {"model": EMBED_MODEL_ID, "backend": self._backend_mode, "results": scored[:top_k]}
 
             q_vec = deterministic_sparse_dense_vec(query, 384)
             scored = []
@@ -169,7 +195,7 @@ class LazyRetrievalEngine:
                 cos = sum(a * b for a, b in zip(q_vec, d_vec))
                 scored.append({"index": idx, "score": round(cos, 5)})
             scored.sort(key=lambda x: (-x["score"], x["index"]))
-            return {"model": RERANK_MODEL_ID, "backend": self._backend_mode, "results": scored[:top_k]}
+            return {"model": EMBED_MODEL_ID, "backend": self._backend_mode, "results": scored[:top_k]}
 
     def unload_if_idle(self, now: float | None = None) -> bool:
         t = now or time.time()
@@ -183,19 +209,35 @@ class LazyRetrievalEngine:
             return False
 
     def status(self) -> Dict[str, Any]:
-        with self._lock:
-            loaded = self._embedder is not None or self._reranker is not None or self._backend_mode != "unloaded"
-            rss_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            ram_mb = round(rss_bytes / (1024 * 1024), 1)
-            return {
-                "status": "ready" if loaded else "warming",
-                "embed_model": EMBED_MODEL_ID,
-                "rerank_model": RERANK_MODEL_ID,
-                "backend": self._backend_mode,
-                "loaded": loaded,
-                "ram_mb": ram_mb,
-                "idle_seconds": round(max(0.0, time.time() - self._last_used_at), 1) if self._last_used_at else 0.0,
-            }
+        loaded = self._embedder is not None or self._reranker is not None or self._backend_mode != "unloaded"
+        rss_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        ram_mb = round(rss_bytes / (1024 * 1024), 1)
+        state = "ready" if loaded else ("loading" if self._warming else "warming")
+        active_reranker = RERANK_MODEL_ID if os.environ.get("RETRIEVAL_USE_CROSS_ENCODER") == "1" else EMBED_MODEL_ID
+        return {
+            "status": state,
+            "embed_model": EMBED_MODEL_ID,
+            "rerank_model": active_reranker,
+            "backend": self._backend_mode,
+            "loaded": loaded,
+            "warming": self._warming,
+            "ram_mb": ram_mb,
+            "idle_seconds": round(max(0.0, time.time() - self._last_used_at), 1) if self._last_used_at else 0.0,
+        }
+
+    def start_background_warmup(self) -> bool:
+        if self._warming or self._embedder is not None or self._reranker is not None:
+            return False
+        self._warming = True
+
+        def _worker() -> None:
+            try:
+                self.rerank("warmup", ["swift actor concurrency"], top_k=1)
+            finally:
+                self._warming = False
+
+        threading.Thread(target=_worker, daemon=True, name="retrieval-warmup").start()
+        return True
 
 
 ENGINE = LazyRetrievalEngine()
@@ -227,7 +269,7 @@ def build_app():
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
         body = await req.json()
         texts = [str(x) for x in (body.get("texts") or [])][:64]
-        return JSONResponse(ENGINE.embed(texts))
+        return JSONResponse(await asyncio.to_thread(ENGINE.embed, texts))
 
     async def rerank_ep(req: Request) -> JSONResponse:
         if not _is_authorized(req):
@@ -236,13 +278,15 @@ def build_app():
         query = str(body.get("query") or "")
         docs = [str(x) for x in (body.get("documents") or body.get("candidates") or [])][:64]
         top_k = max(1, min(32, int(body.get("top_k") or 8)))
-        return JSONResponse(ENGINE.rerank(query, docs, top_k=top_k))
+        return JSONResponse(await asyncio.to_thread(ENGINE.rerank, query, docs, top_k))
 
     async def warmup_ep(req: Request) -> JSONResponse:
         if not _is_authorized(req):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        ENGINE.rerank("warmup", ["swift actor concurrency"], top_k=1)
-        return JSONResponse(ENGINE.status())
+        started = ENGINE.start_background_warmup()
+        st = ENGINE.status()
+        st["warmup_started"] = started
+        return JSONResponse(st)
 
     return Starlette(
         routes=[
@@ -255,9 +299,10 @@ def build_app():
 
 
 def _idle_reaper_loop(watch_ppid: int | None = None) -> None:
+    tick = 0
     while True:
-        time.sleep(15.0)
-        ENGINE.unload_if_idle()
+        time.sleep(1.0)
+        tick += 1
         if watch_ppid is not None:
             if os.getppid() == 1:
                 os._exit(0)
@@ -267,6 +312,8 @@ def _idle_reaper_loop(watch_ppid: int | None = None) -> None:
                 os._exit(0)
             except Exception:
                 pass
+        if tick % 15 == 0:
+            ENGINE.unload_if_idle()
 
 
 def main() -> None:

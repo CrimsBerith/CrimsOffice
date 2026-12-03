@@ -940,7 +940,11 @@ final class ClawOfficeAutonomousTests: XCTestCase {
     func testConfigStorePermissionsCorruptBackupPlanAndColorHex() throws {
         let dir = tmpRoot.appendingPathComponent("ConfigTest", isDirectory: true)
         let cfgFile = dir.appendingPathComponent("config-v4.json")
-        let kc = KeychainStore(service: "com.clawoffice.tests.\(UUID().uuidString)", disableInteraction: true)
+        let kc = KeychainStore(
+            service: "com.clawoffice.tests.\(UUID().uuidString)",
+            disableInteraction: true,
+            vaultDirectory: dir.appendingPathComponent("kc-vault", isDirectory: true)
+        )
         let store = ConfigStore(fileURL: cfgFile, keychain: kc)
 
         // Corrupt JSON backup + warning
@@ -1104,7 +1108,11 @@ final class ClawOfficeAutonomousTests: XCTestCase {
         // Verify ConfigStore scrubs ServiceConnector apiKey into Keychain (never plaintext JSON)
         let dir = tmpRoot.appendingPathComponent("ConnCfg", isDirectory: true)
         let cfgURL = dir.appendingPathComponent("config-v4.json")
-        let kc = KeychainStore(service: "com.clawoffice.tests.conn.\(UUID().uuidString)", disableInteraction: true)
+        let kc = KeychainStore(
+            service: "com.clawoffice.tests.conn.\(UUID().uuidString)",
+            disableInteraction: true,
+            vaultDirectory: dir.appendingPathComponent("conn-kc-vault", isDirectory: true)
+        )
         let store = ConfigStore(fileURL: cfgURL, keychain: kc)
         var cfg = AppConfig.makeDefault()
         if let hIdx = cfg.connectors.firstIndex(where: { $0.slug == "hostinger" }) {
@@ -1508,7 +1516,7 @@ final class ClawOfficeAutonomousTests: XCTestCase {
         XCTAssertTrue(SwarmsRuntimeService.providerSupportsModel(evren, modelId: "glm-5.3"))
         XCTAssertFalse(SwarmsRuntimeService.providerSupportsModel(kilo, modelId: "glm-5.3"))
 
-        // 2. buildAgentPayloads skips cooled providers and switches busy in-flight models to idle ones
+        // 2. buildAgentPayloads skips cooled providers; `.auto` shifts busy in-flight models to idle ones while `.lockedWithFallback` preserves its primary model
         let devopsAgent = OfficeAgent(
             name: "DevOps Engineer",
             title: "DevOps Mühendisi",
@@ -1521,13 +1529,41 @@ final class ClawOfficeAutonomousTests: XCTestCase {
             systemPrompt: "CI/CD ve altyapı.",
             deskPosition: Point2D(x: 0.4, y: 0.4),
             currentPosition: Point2D(x: 0.4, y: 0.4),
-            fallbackModelIds: ["kilo-auto/free", "glm-5.3", "ghost-nonexistent-model"]
+            fallbackModelIds: ["kilo-auto/free", "glm-5.3", "ghost-nonexistent-model"],
+            modelSelectionMode: .auto
+        )
+        let stickyAuditor = OfficeAgent(
+            name: "Denetci",
+            title: "QA Denetçisi",
+            emoji: "🛡️",
+            avatarAsset: "ai_auditor_shield",
+            symbolName: "shield",
+            accentHex: "#38BDF8",
+            providerId: evren.id,
+            modelId: "deepseek-v4.1-flash",
+            systemPrompt: "Güvenlik denetimi.",
+            deskPosition: Point2D(x: 0.6, y: 0.4),
+            currentPosition: Point2D(x: 0.6, y: 0.4),
+            fallbackModelIds: ["glm-5.3"],
+            modelSelectionMode: .lockedWithFallback
         )
         let busyKey = ModelRouteKey(providerId: evren.id, modelId: "deepseek-v4.1-flash")
         let metrics: [ModelRouteKey: ModelRuntimeMetrics] = [
             busyKey: ModelRuntimeMetrics(inFlightCount: 2)
         ]
         let futureCooldown = Date().addingTimeInterval(60)
+        let stickyPayloads = SwarmsRuntimeService.buildAgentPayloads(
+            agents: [stickyAuditor],
+            providers: [kilo, evren, openRouter],
+            providerStatuses: [
+                kilo.id: ProviderHealthStatus(providerId: kilo.id, isOnline: true, latencyMs: 120, statusMessage: "ok"),
+                evren.id: ProviderHealthStatus(providerId: evren.id, isOnline: true, latencyMs: 90, statusMessage: "ok"),
+                openRouter.id: ProviderHealthStatus(providerId: openRouter.id, isOnline: true, latencyMs: 140, statusMessage: "ok")
+            ],
+            providerCooldowns: [kilo.id: futureCooldown],
+            modelMetrics: metrics
+        )
+        XCTAssertEqual(stickyPayloads.first?.modelName, "deepseek-v4.1-flash", ".lockedWithFallback must keep its selected primary model unless cooled/offline")
         let payloads = SwarmsRuntimeService.buildAgentPayloads(
             agents: [devopsAgent],
             providers: [kilo, evren, openRouter],

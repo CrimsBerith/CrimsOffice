@@ -28,20 +28,23 @@ extension ModelRouter {
         case .architectureLead:
             if lower.contains("claude") && (lower.contains("opus") || lower.contains("sonnet")) { return (18.0, 2600) }
             if lower.contains("o3") || lower.contains("gpt-5") { return (16.0, 2800) }
-            if lower.contains("gemini-2.5-pro") || lower.contains("glm-5") { return (15.0, 2400) }
+            if lower.contains("gemini-2.5-pro") || lower.contains("glm-5") || lower.contains("mistral-large") { return (15.0, 2400) }
+            if lower.contains("deepseek-r1") || lower.contains("nemotron-super") || lower.contains("command-a") || lower.contains("glm-4.7") { return (13.0, 2100) }
         case .coding:
-            if lower.contains("codex") || lower.contains("claude-sonnet") || lower.contains("coder") { return (17.0, 1900) }
-            if lower.contains("deepseek") || lower.contains("gpt-5") { return (14.0, 2100) }
+            if lower.contains("codex") || lower.contains("claude-sonnet") || lower.contains("coder") || lower.contains("codestral") || lower.contains("devstral") { return (17.0, 1900) }
+            if lower.contains("deepseek") || lower.contains("gpt-5") || lower.contains("gpt-oss-120b") || lower.contains("qwen3-32b") || lower.contains("qwen-3-32b") { return (14.0, 2000) }
         case .securityAuditQA:
-            if lower.contains("claude") || lower.contains("o3") || lower.contains("glm-5") { return (16.0, 2500) }
+            if lower.contains("claude") || lower.contains("o3") || lower.contains("glm-5") || lower.contains("deepseek-r1") || lower.contains("nemotron-super") { return (16.0, 2400) }
+            if lower.contains("gemini-2.5-pro") || lower.contains("mistral-large") || lower.contains("command-a") { return (13.0, 2200) }
         case .researchDocs:
-            if lower.contains("gemini-2.5-flash") || lower.contains("flash") || lower.contains("qwen") { return (14.0, 1100) }
+            if lower.contains("gemini-2.5-flash") || lower.contains("flash") || lower.contains("qwen") || lower.contains("aya-expanse") { return (14.0, 1100) }
+            if lower.contains("glm-4.7") || lower.contains("command-r") { return (12.0, 1500) }
         case .uiuxDesign:
-            if lower.contains("claude-sonnet") || lower.contains("gemini-2.5") || lower.contains("gemma") || lower.contains("-vl") { return (14.0, 1800) }
+            if lower.contains("claude-sonnet") || lower.contains("gemini-2.5") || lower.contains("gemma") || lower.contains("-vl") || lower.contains("pixtral") || lower.contains("glm-4.6v") { return (14.0, 1800) }
         case .devOpsDebug:
-            if lower.contains("flash") || lower.contains("coder") || lower.contains("gpt-4.1") { return (13.0, 1300) }
+            if providerKind == .cerebras || providerKind == .groq || lower.contains("flash") || lower.contains("coder") || lower.contains("gpt-4.1") || lower.contains("8b-instant") { return (14.0, 900) }
         case .general:
-            if providerKind == .claude || providerKind == .openai || providerKind == .gemini { return (8.0, 1800) }
+            if providerKind == .claude || providerKind == .openai || providerKind == .gemini || providerKind == .nvidia || providerKind == .groq || providerKind == .cerebras { return (8.0, 1600) }
         }
         return (0.0, 2500)
     }
@@ -105,7 +108,7 @@ enum RoleSpecialty: String, Sendable {
         return match(prompt.lowercased()) ?? .general
     }
 
-    /// Ordered preference patterns from strongest fit to solid backup across active HTTP providers.
+    /// Ordered preference patterns from strongest fit to solid backup across active HTTP providers (including all 12 cardless free platforms).
     var preferredModelPatterns: [String] {
         switch self {
         case .architectureLead:
@@ -113,11 +116,17 @@ enum RoleSpecialty: String, Sendable {
                 "gemini-4-hydrogen-xhigh",
                 "glm-5.3",
                 "claude-opus-4-6-thinking",
+                "gemini-2.5-pro",
                 "gemini-4-hydrogen-high",
+                "deepseek-ai/deepseek-r1",
+                "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                "mistral-large-latest",
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "deepseek/deepseek-r1:free",
+                "glm-4.7-flash",
+                "deepseek-ai/deepseek-v3.2",
+                "command-a-03-2025",
                 "deepseek-v4.1-flash",
-                "google/gemma-4-31b-it:free",
                 "llama-3.3-70b-versatile",
                 "qwen3.8-flash-next"
             ]
@@ -126,71 +135,99 @@ enum RoleSpecialty: String, Sendable {
                 "deepseek-v4.1-flash",
                 "claude-sonnet-4-6",
                 "gemini-4-hydrogen-high",
+                "qwen/qwen3-coder-480b-a35b-instruct",
+                "codestral-latest",
+                "devstral-small-latest",
+                "deepseek-ai/deepseek-v3.2",
+                "@cf/qwen/qwen2.5-coder-32b-instruct",
+                "Qwen/Qwen2.5-Coder-32B-Instruct",
+                "DeepSeek-V3-0324",
                 "qwen/qwen-2.5-coder-32b-instruct:free",
                 "qwen3.8-flash-next",
-                "google/gemma-4-26b-a4b-it:free",
-                "glm-5.3",
-                "deepseek/deepseek-r1:free",
-                "llama-3.3-70b-versatile",
-                "kilo-auto/free"
+                "qwen-3-32b",
+                "qwen/qwen3-32b",
+                "openai/gpt-oss-120b",
+                "glm-4.7-flash",
+                "gemini-2.5-flash",
+                "llama-3.3-70b-versatile"
             ]
         case .securityAuditQA:
             return [
+                "deepseek-ai/deepseek-r1",
                 "deepseek/deepseek-r1:free",
+                "DeepSeek-R1-0528",
                 "glm-5.3",
+                "gemini-2.5-pro",
                 "claude-sonnet-4-6",
-                "gemini-4-hydrogen-high",
+                "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+                "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                "mistral-large-latest",
+                "command-a-03-2025",
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "deepseek-ai/deepseek-v3.2",
                 "qwen3.8-flash-next",
-                "deepseek-v4.1-flash",
                 "llama-3.3-70b-versatile",
-                "openrouter/free"
+                "glm-4.7-flash"
             ]
         case .researchDocs:
             return [
+                "gemini-2.5-flash",
                 "qwen3.8-flash-next",
+                "gemini-2.5-flash-lite",
                 "gemini-3.8-flash-high",
+                "glm-4.7-flash",
+                "c4ai-aya-expanse-32b",
+                "qwen-3-32b",
+                "mistral-small-latest",
+                "command-r-plus-08-2024",
                 "inclusionai/ling-3.2-flash:free",
                 "baidu/ernie-5.5-flash-preview:free",
                 "nvidia/nemotron-3.5-lightning:free",
-                "google/gemini-4-neon",
                 "llama-3.3-70b-versatile",
-                "glm-5.3",
-                "deepseek-v4.1-flash"
+                "glm-5.3"
             ]
         case .uiuxDesign:
             return [
                 "gemma-4-31b",
                 "google/gemma-4-31b-it:free",
+                "pixtral-large-latest",
+                "glm-4.6v-flash",
+                "gemini-2.5-flash",
+                "gemma-3-27b-it",
+                "@cf/mistralai/mistral-small-3.1-24b-instruct",
                 "gemini-4-hydrogen-medium",
                 "qwen3-vl-30b",
                 "nvidia/nemotron-3.5-super-vl:free",
-                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-                "google/gemma-4-26b-a4b-it:free",
                 "glm-5.3",
                 "qwen3.8-flash-next"
             ]
         case .devOpsDebug:
             return [
+                "qwen-3-32b",
+                "llama-3.3-70b-versatile",
+                "llama-3.3-70b",
+                "gemini-2.5-flash-lite",
+                "@cf/meta/llama-3.1-8b-instruct-fast",
+                "llama-3.1-8b-instant",
                 "google/gemma-4-26b-a4b-it:free",
                 "qwen3.8-flash-next",
                 "gemini-4-hydrogen-medium",
-                "llama-3.3-70b-versatile",
-                "qwen/qwen-2.5-coder-32b-instruct:free",
-                "deepseek-v4.1-flash",
-                "nvidia/nemotron-3.5-lightning:free",
-                "glm-5.3"
+                "glm-4.7-flash",
+                "mistral-small-latest",
+                "deepseek-v4.1-flash"
             ]
         case .general:
             return [
+                "gemini-2.5-flash",
                 "glm-5.3",
                 "qwen3.8-flash-next",
-                "gemini-4-hydrogen-high",
-                "google/gemma-4-31b-it:free",
-                "deepseek-v4.1-flash",
-                "gemma-4-31b",
+                "deepseek-ai/deepseek-v3.2",
                 "llama-3.3-70b-versatile",
-                "kilo-auto/free"
+                "qwen-3-32b",
+                "glm-4.7-flash",
+                "mistral-small-latest",
+                "google/gemma-4-31b-it:free",
+                "deepseek-v4.1-flash"
             ]
         }
     }
@@ -231,8 +268,10 @@ struct ModelCandidateSuggestion: Identifiable, Sendable {
 /// Role-optimal, load-aware, and availability-aware model router for agent hiring & template resolution.
 enum ModelRouter: Sendable {
     private static let nonChatMarkers = [
-        "ocr", "embedding", "reranker", "asr", "guard", "voxcpm", "clef", "laya",
+        "ocr", "embedding", "embed-", "bge-", "reranker", "asr", "guard", "voxcpm", "clef", "laya",
         "lyria", "whisper", "tts", "dall-e", "imagen", "moderation", "audio-preview",
+        "dots-3-note", "music", "video", "veo", "sora", "seedance", "kling",
+        "wan-", "midjourney", "flux", "sdxl", "stable-diffusion", "image-gen", "speech",
         ":batch", "-batch"
     ]
 
@@ -260,13 +299,14 @@ enum ModelRouter: Sendable {
             || lower.contains("claude") || lower.contains("gemini")
             || lower.contains("gpt-5") || lower.contains("gpt-4o") || lower.contains("gpt-4.1")
             || lower.contains("gemma-4") || lower.contains("gemma-3")
-            || lower.contains("pixtral") || lower.contains("glm-4v") || lower.contains("multimodal") {
+            || lower.contains("pixtral") || lower.contains("glm-4v") || lower.contains("glm-4.6v")
+            || lower.contains("mistral-small-3.1") || lower.contains("multimodal") {
             return true
         }
 
         // Aggregator gateways host mixed text + vision catalogs; unknown non-vision IDs default safe
         switch provider.kind {
-        case .evren, .openRouter, .kilo:
+        case .evren, .openRouter, .kilo, .opencodeZen, .routeway, .pollinations, .ovhcloud, .nvidia, .cloudflare, .zai, .mistral, .huggingface:
             return false
         default:
             return provider.capabilities.supportsVision
@@ -285,6 +325,8 @@ enum ModelRouter: Sendable {
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
         requiresVision: Bool = false,
         evalCalibrations: [String: EvalCalibrationRecord] = [:],
+        providerQuotaUsage: [UUID: ProviderQuotaUsage] = [:],
+        preferZDR: Bool = false,
         now: Date = Date()
     ) -> ModelSelectionDecision {
         let specialty = RoleSpecialty.classify(name: name, title: title, prompt: systemPrompt, hint: requestedModel)
@@ -331,11 +373,13 @@ enum ModelRouter: Sendable {
                 providerCooldowns: providerCooldowns,
                 modelMetrics: modelMetrics,
                 evalCalibrations: evalCalibrations,
+                providerQuotaUsage: providerQuotaUsage,
+                preferZDR: preferZDR,
                 now: now
             )
         }
 
-        // Check if caller requested a specific exact model that is healthy, idle, and not oversaturated
+        // Check if caller requested a specific exact model that is healthy, idle, and has quota/concurrency headroom
         if !isAutoRequest,
            let exactMatch = scoringPool.first(where: { $0.model.lowercased() == lowerReq }) {
             let key = ModelRouteKey(providerId: exactMatch.provider.id, modelId: exactMatch.model)
@@ -348,13 +392,16 @@ enum ModelRouter: Sendable {
                 && (metrics?.consecutiveErrors ?? 0) == 0
             let inFlight = metrics?.inFlightCount ?? 0
             let provInFlight = eval.inFlightByProvider[exactMatch.provider.id, default: 0]
-            let evrenSaturated = exactMatch.provider.kind == .evren && provInFlight >= 3
+            let cap = exactMatch.provider.kind.quotaProfile.recommendedMaxConcurrency
+            let providerSaturated = provInFlight >= cap
+            let quotaExhausted = isQuotaExhausted(provider: exactMatch.provider, usage: providerQuotaUsage[exactMatch.provider.id], now: now)
             let assigned = agentsPerModel[exactMatch.model.lowercased(), default: 0]
             let hasIdleHealthyAlternative = scoringPool.contains { alt in
                 alt.model.lowercased() != exactMatch.model.lowercased()
-                && (!evrenSaturated || alt.provider.id != exactMatch.provider.id)
+                && (!(providerSaturated || quotaExhausted) || alt.provider.id != exactMatch.provider.id)
                 && !isProviderCooled(alt.provider.id)
                 && providerStatuses[alt.provider.id]?.isOnline != false
+                && !isQuotaExhausted(provider: alt.provider, usage: providerQuotaUsage[alt.provider.id], now: now)
                 && (modelMetrics[ModelRouteKey(providerId: alt.provider.id, modelId: alt.model)]?.isInCooldown(now: now) != true)
                 && (modelMetrics[ModelRouteKey(providerId: alt.provider.id, modelId: alt.model)]?.inFlightCount ?? 0) == 0
             }
@@ -366,7 +413,7 @@ enum ModelRouter: Sendable {
                 && specialty != .general
                 && hasIdleHealthyAlternative
 
-            if isHealthy && inFlight == 0 && !(evrenSaturated && hasIdleHealthyAlternative) && (assigned == 0 || !hasIdleHealthyAlternative) && !isGenericDeepseekForSpecialist {
+            if isHealthy && inFlight == 0 && !( (providerSaturated || quotaExhausted) && hasIdleHealthyAlternative ) && (assigned == 0 || !hasIdleHealthyAlternative) && !isGenericDeepseekForSpecialist {
                 let fallbacks = buildDiverseFallbacks(
                     selected: exactMatch,
                     pool: pool,
@@ -376,7 +423,7 @@ enum ModelRouter: Sendable {
                     provider: exactMatch.provider,
                     modelId: exactMatch.model,
                     fallbackModelIds: fallbacks,
-                    reason: "İstenen model hazır ve boşta",
+                    reason: "İstenen model hazır ve kotası uygun (\(exactMatch.provider.kind.quotaProfile.quotaBadge))",
                     specialty: specialty
                 )
             }
@@ -486,6 +533,135 @@ enum ModelRouter: Sendable {
         return (pool, scoringPool, agentsPerModel, busyAgentsPerModel, agentsPerProvider, inFlightByProvider)
     }
 
+    private static func isQuotaExhausted(
+        provider p: APIProviderConfig,
+        usage: ProviderQuotaUsage?,
+        now: Date
+    ) -> Bool {
+        guard let usage else { return false }
+        let prof = p.kind.quotaProfile
+        if let remMin = usage.serverRemainingRequestsMinute,
+           let updated = usage.serverUpdatedAt,
+           now.timeIntervalSince(updated) < 60,
+           remMin <= 0 {
+            return true
+        }
+        if let remDay = usage.serverRemainingRequestsDay,
+           let updated = usage.serverUpdatedAt,
+           now.timeIntervalSince(updated) < 3600,
+           remDay <= 0 {
+            return true
+        }
+        if let rpm = prof.requestsPerMinute, usage.requestsLastMinute(now: now) >= rpm {
+            return true
+        }
+        if let rpd = prof.requestsPerDay, usage.requestsToday(now: now) >= rpd {
+            return true
+        }
+        return false
+    }
+
+    private static func quotaHeadroomAdjustment(
+        provider p: APIProviderConfig,
+        modelLower lowerM: String,
+        provInFlight: Int,
+        usage: ProviderQuotaUsage?,
+        preferZDR: Bool,
+        now: Date
+    ) -> (delta: Double, notes: [String]) {
+        let profile = p.kind.quotaProfile
+        var delta = 0.0
+        var notes: [String] = []
+
+        // 1. Concurrency cap enforcement (critical for Z.ai=1, Cohere=2, EVREN=3, Mistral=3)
+        let concCap = profile.recommendedMaxConcurrency
+        if provInFlight >= concCap {
+            delta -= 220.0
+            notes.append("eşzamanlı sınır(\(provInFlight)/\(concCap))")
+        } else if concCap >= 2 && provInFlight == concCap - 1 {
+            delta -= 24.0
+        }
+
+        // 2. RPM / Daily / Monthly request quota awareness
+        let rpmUsed = usage?.requestsLastMinute(now: now) ?? 0
+        let rpdUsed = usage?.requestsToday(now: now) ?? 0
+        if let remMin = usage?.serverRemainingRequestsMinute,
+           let updated = usage?.serverUpdatedAt,
+           now.timeIntervalSince(updated) < 60 {
+            if remMin <= 0 {
+                delta -= 185.0
+                notes.append("sunucu dk kotası bitti")
+            } else if remMin <= 3 {
+                delta -= 45.0
+                notes.append("kalan \(remMin)/dk")
+            }
+        } else if let rpmLimit = profile.requestsPerMinute {
+            if rpmUsed >= rpmLimit {
+                delta -= 185.0
+                notes.append("dk kotası dolu(\(rpmUsed)/\(rpmLimit))")
+            } else if rpmUsed >= max(1, Int(Double(rpmLimit) * 0.75)) {
+                delta -= 45.0
+                notes.append("dk kotası azaldı(\(rpmLimit - rpmUsed) kaldı)")
+            }
+        }
+
+        if let remDay = usage?.serverRemainingRequestsDay,
+           let updated = usage?.serverUpdatedAt,
+           now.timeIntervalSince(updated) < 3600 {
+            if remDay <= 0 {
+                delta -= 160.0
+                notes.append("günlük sunucu kotası bitti")
+            } else if remDay <= 10 {
+                delta -= 55.0
+                notes.append("kalan \(remDay)/gün")
+            }
+        } else if let rpdBudget = profile.requestsPerDay, rpdBudget > 0 {
+            let frac = Double(rpdUsed) / Double(rpdBudget)
+            if frac >= 0.95 {
+                delta -= 145.0
+                notes.append("günlük kota tükendi(\(rpdUsed)/\(rpdBudget))")
+            } else if frac >= 0.75 {
+                delta -= 55.0
+                notes.append("günlük kota %\(Int(frac * 100))(\(rpdUsed)/\(rpdBudget))")
+            } else if rpdBudget <= 60 {
+                // Conserve scarce daily/monthly free pools (OpenRouter 50/day, Cohere 1000/mo) when higher-quota providers exist
+                delta -= 12.0
+                notes.append("tasarruflu kota(\(rpdBudget)/gün)")
+            } else if rpdBudget >= 1000 && frac < 0.50 {
+                delta += 12.0
+                notes.append("geniş günlük kota")
+            }
+        } else if p.kind == .nvidia {
+            delta += 14.0
+            notes.append("40/dk limitsiz gün")
+        } else if p.kind == .mistral {
+            delta += 8.0
+            notes.append("yüksek aylık token")
+        }
+
+        if let hits = usage?.rateLimitHits, hits > 0 {
+            delta -= Double(min(4, hits)) * 22.0
+        }
+
+        if p.kind == .cloudflare {
+            if lowerM.contains("70b") {
+                delta -= 8.0
+            } else if lowerM.contains("8b") || lowerM.contains("32b") || lowerM.contains("24b") {
+                delta += 6.0
+                notes.append("neuron verimli")
+            }
+        }
+        if p.kind == .cerebras || p.kind == .groq {
+            delta += 7.0
+            notes.append("yüksek tok/sn")
+        }
+        if preferZDR && profile.allowsTrainingOnFreeTier {
+            delta -= 65.0
+            notes.append("ZDR uyumsuz")
+        }
+        return (delta, notes)
+    }
+
     private static func evaluateSingleCandidate(
         provider p: APIProviderConfig,
         model m: String,
@@ -502,6 +678,8 @@ enum ModelRouter: Sendable {
         providerCooldowns: [UUID: Date],
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
         evalCalibrations: [String: EvalCalibrationRecord] = [:],
+        providerQuotaUsage: [UUID: ProviderQuotaUsage] = [:],
+        preferZDR: Bool = false,
         now: Date
     ) -> (score: Double, note: String) {
         let lowerM = m.lowercased()
@@ -511,23 +689,23 @@ enum ModelRouter: Sendable {
         var reasons: [String] = []
 
         if let exactIdx = lowerPatterns.firstIndex(of: lowerM) {
-            score += Double(124 - exactIdx * 11)
+            score += Double(124 - exactIdx * 8)
             reasons.append("rol #\(exactIdx + 1)")
         } else if let partialIdx = lowerPatterns.firstIndex(where: { lowerM.contains($0) || $0.contains(lowerM) }) {
-            score += Double(94 - partialIdx * 9)
+            score += Double(94 - partialIdx * 7)
             reasons.append("rol ailesi")
         } else {
             switch specialty {
             case .coding:
-                if lowerM.contains("coder") || lowerM.contains("deepseek") || lowerM.contains("sonnet") || lowerM.contains("codestral") { score += 55 }
+                if lowerM.contains("coder") || lowerM.contains("deepseek") || lowerM.contains("sonnet") || lowerM.contains("codestral") || lowerM.contains("devstral") { score += 55 }
             case .securityAuditQA, .architectureLead:
-                if lowerM.contains("opus") || lowerM.contains("glm") || lowerM.contains("ultra") || lowerM.contains("hydrogen") || lowerM.contains("-r1") || lowerM.contains("reasoning") { score += 55 }
+                if lowerM.contains("opus") || lowerM.contains("glm") || lowerM.contains("ultra") || lowerM.contains("hydrogen") || lowerM.contains("-r1") || lowerM.contains("reasoning") || lowerM.contains("mistral-large") || lowerM.contains("command-a") { score += 55 }
             case .researchDocs:
-                if lowerM.contains("flash") || lowerM.contains("ling") || lowerM.contains("ernie") || lowerM.contains("lightning") || lowerM.contains("neon") { score += 52 }
+                if lowerM.contains("flash") || lowerM.contains("ling") || lowerM.contains("ernie") || lowerM.contains("lightning") || lowerM.contains("neon") || lowerM.contains("aya") { score += 52 }
             case .uiuxDesign:
-                if lowerM.contains("gemma") || lowerM.contains("-vl") || lowerM.contains("omni") || lowerM.contains("vision") { score += 52 }
+                if lowerM.contains("gemma") || lowerM.contains("-vl") || lowerM.contains("omni") || lowerM.contains("vision") || lowerM.contains("pixtral") || lowerM.contains("4.6v") { score += 52 }
             case .devOpsDebug:
-                if lowerM.contains("flash") || lowerM.contains("gemma-4-26b") || lowerM.contains("coder") || lowerM.contains("70b") { score += 50 }
+                if lowerM.contains("flash") || lowerM.contains("gemma-4-26b") || lowerM.contains("coder") || lowerM.contains("70b") || lowerM.contains("32b") { score += 50 }
             case .general:
                 if lowerM.contains("glm") || lowerM.contains("hydrogen") || lowerM.contains("qwen") { score += 45 }
             }
@@ -535,8 +713,9 @@ enum ModelRouter: Sendable {
 
         if p.kind == .claude || p.kind == .openai || p.kind == .gemini { score += 10 }
         else if p.kind == .evren || p.kind == .antigravityCLI { score += 8 }
-        else if p.kind == .groq { score += 6 }
-        else if lowerM.contains(":free") || lowerM.contains("/free") { score += 8 }
+        else if p.kind == .groq || p.kind == .nvidia || p.kind == .cerebras { score += 8 }
+        else if p.kind == .kilo || p.kind == .opencodeZen || p.kind == .routeway || p.kind == .pollinations || p.kind == .ovhcloud || p.kind == .sambanova || p.kind == .mistral || p.kind == .zai { score += 6 }
+        else if lowerM.contains(":free") || lowerM.contains("/free") || lowerM.hasSuffix("-free") || lowerM == "big-pickle" { score += 8 }
 
         // Day-1 prior decays smoothly as empirical turn outcomes accumulate
         let empiricalAttempts = (metrics?.successCount ?? 0) + (metrics?.consecutiveErrors ?? 0)
@@ -550,7 +729,7 @@ enum ModelRouter: Sendable {
             score += empiricalCalibrationScore(cal) * calWeight
             if cal.passAt1 >= 0.85 { reasons.append("empirik kalibre") }
         }
-        if lowerM == "auto" || lowerM.hasSuffix("/auto") || lowerM == "openrouter/free" || lowerM == "kilo-auto/free" { score -= 10 }
+        if lowerM == "auto" || lowerM.hasSuffix("/auto") || lowerM == "openrouter/free" || lowerM == "kilo-auto/free" { score -= 28 }
         if requiresVision {
             if isVisionCapable(provider: p, modelId: m) {
                 score += 120
@@ -575,7 +754,17 @@ enum ModelRouter: Sendable {
         if inFlight > 0 { score -= Double(inFlight) * 145.0; reasons.append("aktif yoğunluk(\(inFlight))") }
         let provInFlight = inFlightByProvider[p.id, default: 0]
         if provInFlight > 0 { score -= Double(provInFlight) * 30.0 }
-        if p.kind == .evren && provInFlight >= 3 { score -= 220.0; reasons.append("EVREN eşzamanlı sınır(\(provInFlight)/4)") }
+
+        let quotaAdj = quotaHeadroomAdjustment(
+            provider: p,
+            modelLower: lowerM,
+            provInFlight: provInFlight,
+            usage: providerQuotaUsage[p.id],
+            preferZDR: preferZDR,
+            now: now
+        )
+        score += quotaAdj.delta
+        reasons.append(contentsOf: quotaAdj.notes)
 
         let assignedCount = agentsPerModel[lowerM, default: 0]
         let busyCount = busyAgentsPerModel[lowerM, default: 0]
@@ -626,6 +815,8 @@ enum ModelRouter: Sendable {
         modelMetrics: [ModelRouteKey: ModelRuntimeMetrics],
         limit: Int = 6,
         evalCalibrations: [String: EvalCalibrationRecord] = [:],
+        providerQuotaUsage: [UUID: ProviderQuotaUsage] = [:],
+        preferZDR: Bool = false,
         now: Date = Date()
     ) -> [ModelCandidateSuggestion] {
         let specialty = RoleSpecialty.classify(name: name, title: title, prompt: systemPrompt)
@@ -657,6 +848,8 @@ enum ModelRouter: Sendable {
                 providerCooldowns: providerCooldowns,
                 modelMetrics: modelMetrics,
                 evalCalibrations: evalCalibrations,
+                providerQuotaUsage: providerQuotaUsage,
+                preferZDR: preferZDR,
                 now: now
             )
             return ModelCandidateSuggestion(provider: item.provider, modelId: item.model, score: res.score, note: res.note)

@@ -213,7 +213,7 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         }
         if !allowLocalNetwork {
             let localHosts = ["localhost", "127.0.0.1", "0.0.0.0", "::1", "::ffff:127.0.0.1", "::"]
-            if localHosts.contains(host) || host.hasSuffix(".local") || isPrivateOrLoopbackIPv4(octets: ipv4Octets) || host.hasPrefix("::ffff:127.") || host.hasPrefix("::ffff:10.") || host.hasPrefix("::ffff:192.168.") {
+            if localHosts.contains(host) || host.hasSuffix(".localhost") || host.hasSuffix(".local") || isPrivateOrLoopbackIPv4(octets: ipv4Octets) || host.hasPrefix("::ffff:127.") || host.hasPrefix("::ffff:10.") || host.hasPrefix("::ffff:192.168.") {
                 return (false, "Güvenlik ayarı: Yerel ağ/localhost tarayıcı erişimi kapalı (\(host)).")
             }
         }
@@ -246,6 +246,8 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
         if oct.0 == 127 || oct.0 == 0 || oct.0 == 10 { return true }
         if oct.0 == 172 && (16...31).contains(oct.1) { return true }
         if oct.0 == 192 && oct.1 == 168 { return true }
+        if oct.0 == 100 && (64...127).contains(oct.1) { return true }
+        if oct.0 >= 224 { return true }
         return false
     }
 
@@ -292,6 +294,19 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
     func clearPendingHandoff() {
         pendingHumanHandoffReason = nil
         pendingHandoffAgentId = nil
+    }
+
+    func setViewportSize(width: Int, height: Int) {
+        let clampedW = max(320, min(2560, width))
+        let clampedH = max(320, min(2000, height))
+        webView.setFrameSize(NSSize(width: clampedW, height: clampedH))
+        webView.layoutSubtreeIfNeeded()
+    }
+
+    func drainTelemetryErrors() -> [String] {
+        let snapshot = telemetryErrors
+        telemetryErrors.removeAll()
+        return snapshot
     }
 
     // MARK: - Agent Browser Actions
@@ -888,8 +903,9 @@ final class BrowserAutomationService: NSObject, ObservableObject, WKNavigationDe
             decisionHandler(.cancel)
             return
         }
-        // `about:blank` and `about:srcdoc` appear briefly during loadHTMLString or empty frames.
-        if url.absoluteString.hasPrefix("about:") {
+        // Only exact `about:blank` and `about:srcdoc` appear briefly during loadHTMLString or empty frames.
+        let lowerAbs = url.absoluteString.lowercased()
+        if lowerAbs == "about:blank" || lowerAbs == "about:srcdoc" {
             decisionHandler(.allow)
             return
         }

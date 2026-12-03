@@ -362,6 +362,10 @@ def build_corpus() -> None:
         );
     """)
     conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_chunks_domain_quality_id
+        ON chunks(domain, quality_score DESC, id DESC);
+    """)
+    conn.execute("""
         CREATE VIRTUAL TABLE chunks_fts USING fts5(
             title, body, domain,
             content='chunks',

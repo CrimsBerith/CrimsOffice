@@ -44,6 +44,11 @@ enum HTTPFailureCategory: Equatable, Sendable {
     case clientFatal
 }
 
+struct ProviderRateLimitSnapshot: Sendable, Hashable {
+    var remainingRequestsMinute: Int? = nil
+    var remainingRequestsDay: Int? = nil
+}
+
 struct LLMFinalResponse: Sendable {
     let content: String
     let reasoning: String
@@ -59,6 +64,17 @@ struct LLMFinalResponse: Sendable {
     var touchedFileSnapshots: [TouchedFileSnapshot] = []
     var agyConversationId: String? = nil
     var opaqueReasoning: OpaqueReasoningState? = nil
+    var rateLimits: ProviderRateLimitSnapshot? = nil
+
+    func attachingRateLimits(from response: URLResponse?) -> LLMFinalResponse {
+        guard let http = response as? HTTPURLResponse,
+              let snap = LLMClient.extractRateLimitSnapshot(from: http.allHeaderFields) else {
+            return self
+        }
+        var copy = self
+        copy.rateLimits = snap
+        return copy
+    }
 }
 
 private struct ClassifiedHTTPFailure: Error {
@@ -92,12 +108,30 @@ final class LLMClient: Sendable {
             return .claude
         }
         if provider.kind == .gemini || lower.contains("generativelanguage.googleapis.com") {
-            return .gemini
+            return lower.contains("/openai") ? .custom : .gemini
         }
         if provider.kind == .openai || lower.contains("api.openai.com") {
             return .openai
         }
         return provider.kind
+    }
+
+    static func extractRateLimitSnapshot(from headers: [AnyHashable: Any]?) -> ProviderRateLimitSnapshot? {
+        guard let headers else { return nil }
+        var rpmLeft: Int? = nil
+        var rpdLeft: Int? = nil
+        for (k, v) in headers {
+            let key = String(describing: k).lowercased()
+            let valStr = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let num = Int(valStr) else { continue }
+            if key == "x-ratelimit-remaining-requests-day" || key == "x-ratelimit-remaining-rpd" {
+                rpdLeft = num
+            } else if key == "x-ratelimit-remaining-requests" || key == "anthropic-ratelimit-requests-remaining" || key == "x-ratelimit-remaining-rpm" {
+                rpmLeft = num
+            }
+        }
+        if rpmLeft == nil && rpdLeft == nil { return nil }
+        return ProviderRateLimitSnapshot(remainingRequestsMinute: rpmLeft, remainingRequestsDay: rpdLeft)
     }
 
     static func parseRetryAfterSeconds(from headers: [AnyHashable: Any]?, rawBody: String = "") -> TimeInterval? {
@@ -209,6 +243,24 @@ final class LLMClient: Sendable {
         }
     }
 
+    static func resolvePingURLRequest(for provider: APIProviderConfig, buildBaseRequest: (APIProviderConfig, String) throws -> URLRequest) throws -> URLRequest {
+        let resolvedKind = Self.resolvedEndpointKind(for: provider)
+        if resolvedKind == .kilo,
+           provider.normalizedBaseURL.lowercased().contains("api.kilo.ai"),
+           let profileURL = URL(string: "https://api.kilo.ai/api/profile") {
+            var req = try buildBaseRequest(provider, "/models")
+            req.url = profileURL
+            return req
+        }
+        let pingPath: String
+        switch resolvedKind {
+        case .evren: pingPath = "/terms/status"
+        case .openRouter: pingPath = "/auth/key"
+        default: pingPath = "/models"
+        }
+        return try buildBaseRequest(provider, pingPath)
+    }
+
     func ping(provider: APIProviderConfig) async -> (isOnline: Bool, latencyMs: Int, message: String) {
         if provider.kind == .antigravityCLI {
             let start = Date()
@@ -219,16 +271,16 @@ final class LLMClient: Sendable {
             return (false, 0, "agy CLI bulunamadı (~/.local/bin/agy)")
         }
         if !provider.isConfigured && provider.authStyle != .none {
+            if provider.normalizedBaseURL.lowercased().contains("{account_id}") {
+                return (false, 0, "{ACCOUNT_ID} kimliği Base URL içine girilmedi")
+            }
             return (false, 0, "API anahtarı girilmedi")
         }
         let start = Date()
         do {
-            let pingPath: String
-            switch Self.resolvedEndpointKind(for: provider) {
-            case .evren: pingPath = "/terms/status"
-            default: pingPath = "/models"
+            var req = try Self.resolvePingURLRequest(for: provider) { prov, path in
+                try self.buildRequest(provider: prov, path: path)
             }
-            var req = try buildRequest(provider: provider, path: pingPath)
             req.timeoutInterval = 4.5
             let (_, resp) = try await session.data(for: req)
             let elapsed = Int(Date().timeIntervalSince(start) * 1000)
@@ -285,16 +337,23 @@ final class LLMClient: Sendable {
             // API key must travel exclusively in header, never as URL query parameter.
             if !key.isEmpty { req.setValue(key, forHTTPHeaderField: "x-goog-api-key") }
         default:
-            switch provider.authStyle {
-            case .bearer:
+            if (provider.kind == .gemini || base.lowercased().contains("generativelanguage.googleapis.com"))
+                && base.lowercased().contains("/openai") && !key.isEmpty {
                 req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            case .xApiKey:
-                req.setValue(key, forHTTPHeaderField: "x-api-key")
-            case .bearerAndXApiKey:
-                req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-                req.setValue(key, forHTTPHeaderField: "x-api-key")
-            case .none:
-                break
+            } else {
+                switch provider.authStyle {
+                case .bearer:
+                    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                case .xApiKey:
+                    req.setValue(key, forHTTPHeaderField: "x-api-key")
+                case .bearerAndXApiKey:
+                    req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                    req.setValue(key, forHTTPHeaderField: "x-api-key")
+                case .none:
+                    if !key.isEmpty {
+                        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                    }
+                }
             }
         }
         if resolvedKind == .openRouter {
@@ -348,6 +407,7 @@ final class LLMClient: Sendable {
                 for item in arr {
                     guard let id = item["id"] as? String, !id.isEmpty else { continue }
                     let lower = id.lowercased()
+                    guard ModelRouter.isChatCapableModel(id) else { continue }
                     if provider.kind == .evren {
                         let nonChat = ["ocr", "embedding", "reranker", "asr", "guard", "voxcpm", "clef", "laya"]
                         if nonChat.contains(where: { lower.contains($0) }) { continue }
@@ -358,14 +418,29 @@ final class LLMClient: Sendable {
                         if !isChatFamily || isNonChat { continue }
                     }
                     let pricingDict = item["pricing"] as? [String: Any]
-                    let promptStr = pricingDict?["prompt"] as? String
-                    let completionStr = pricingDict?["completion"] as? String
-                    if let pStr = promptStr, let pRate = Double(pStr),
-                       let cRate = completionStr.flatMap(Double.init) ?? Optional(pRate * 3.0) {
-                        rateEntries.append((id, pRate, cRate))
+                    let numericValue: (Any?) -> Double? = { raw in
+                        if let s = raw as? String { return Double(s) }
+                        if let n = raw as? NSNumber { return n.doubleValue }
+                        return nil
                     }
+                    let nestedInputPrice = (pricingDict?["input"] as? [String: Any]).flatMap { numericValue($0["price_per_million_t"]) }
+                    let nestedOutputPrice = (pricingDict?["output"] as? [String: Any]).flatMap { numericValue($0["price_per_million_t"]) }
+                    let pRate = numericValue(pricingDict?["prompt"])
+                        ?? numericValue(pricingDict?["promptTextTokens"])
+                        ?? nestedInputPrice
+                    let cRate = numericValue(pricingDict?["completion"])
+                        ?? numericValue(pricingDict?["completionTextTokens"])
+                        ?? nestedOutputPrice
+                        ?? pRate.map { $0 * 3.0 }
+                    if let pRate, let cRate {
+                        let scaleToPerToken = (nestedInputPrice != nil) ? (1.0 / 1_000_000.0) : 1.0
+                        rateEntries.append((id, pRate * scaleToPerToken, cRate * scaleToPerToken))
+                    }
+                    let isZeroPrice = (pRate == 0.0 && (cRate ?? 0.0) == 0.0)
                     let isFree = (item["isFree"] as? Bool) == true
-                    if isFree || id.contains(":free") || promptStr == "0" || lower.contains("free") {
+                        || provider.kind == .pollinations
+                        || provider.kind == .ovhcloud
+                    if isFree || isZeroPrice || id.contains(":free") || lower.hasSuffix("-free") || lower == "big-pickle" || lower.contains("free") {
                         if !freeList.contains(id) { freeList.append(id) }
                     } else {
                         if !standardList.contains(id) { standardList.append(id) }
@@ -498,9 +573,7 @@ final class LLMClient: Sendable {
         if isFastVariant {
             return false
         }
-        if provider.kind == .evren {
-            return lowerModel.contains("deepseek") || lowerModel.contains("glm") || lowerModel.contains("qwen")
-        }
+        // Only emit explicit CoT `reasoning` payload on dedicated reasoning models; standard EVREN chat/tool models (glm-5.3, deepseek, qwen) reply ~5x faster without hidden reasoning.
         return false
     }
 
@@ -573,7 +646,36 @@ final class LLMClient: Sendable {
             || Self.resolvedEndpointKind(for: provider) == .openai
             || Self.resolvedEndpointKind(for: provider) == .gemini
         var includeStreamOptions = true
+        var useParallelToolCalls = provider.capabilities.supportsParallelToolCalls
         var activeToolsJSON = toolsJSON
+
+        func shouldRetryClientCompatibility(code: Int, message: String) async throws -> Bool {
+            if provider.kind == .evren && code == 403 && !evrenRecovered {
+                let lowerMsg = message.lowercased()
+                if lowerMsg.contains("term") || lowerMsg.contains("şart") || lowerMsg.contains("accept") {
+                    evrenRecovered = true
+                    _ = try await acceptEvrenTerms(provider: provider)
+                    return true
+                }
+            }
+            if (code == 400 || code == 422) && useReasoningParams {
+                useReasoningParams = false
+                return true
+            }
+            if (code == 400 || code == 422) && useParallelToolCalls && activeToolsJSON != nil {
+                useParallelToolCalls = false
+                return true
+            }
+            if (code == 400 || code == 422) && includeStreamOptions {
+                includeStreamOptions = false
+                return true
+            }
+            if (code == 400 || code == 422) && activeToolsJSON != nil {
+                activeToolsJSON = nil
+                return true
+            }
+            return false
+        }
 
         final class DeltaTracker: @unchecked Sendable {
             private let lock = NSLock()
@@ -597,6 +699,7 @@ final class LLMClient: Sendable {
                     stream: stream,
                     includeReasoningParams: useReasoningParams,
                     includeStreamOptions: includeStreamOptions,
+                    includeParallelToolCalls: useParallelToolCalls,
                     enableZDR: enableZDR,
                     toolsJSON: activeToolsJSON,
                     streamTimeouts: streamTimeouts,
@@ -613,7 +716,6 @@ final class LLMClient: Sendable {
                 }
                 switch failure.category {
                 case .auth:
-                    // Never retry 401/403 (except EVREN unsigned terms 403 handled below via .clientFatal tag)
                     throw failure.error
                 case .rateLimit(let retryAfter):
                     if rateLimitAttempts < 2 {
@@ -638,27 +740,9 @@ final class LLMClient: Sendable {
                 case .contextOverflow:
                     throw failure.error
                 case .clientFatal:
-                    if case .httpError(let code, let msg) = failure.error {
-                        if provider.kind == .evren && code == 403 && !evrenRecovered {
-                            let lowerMsg = msg.lowercased()
-                            if lowerMsg.contains("term") || lowerMsg.contains("şart") || lowerMsg.contains("accept") {
-                                evrenRecovered = true
-                                _ = try await acceptEvrenTerms(provider: provider)
-                                continue
-                            }
-                        }
-                        if (code == 400 || code == 422) && useReasoningParams {
-                            useReasoningParams = false
-                            continue
-                        }
-                        if code == 400 && includeStreamOptions {
-                            includeStreamOptions = false
-                            continue
-                        }
-                        if (code == 400 || code == 422) && activeToolsJSON != nil {
-                            activeToolsJSON = nil
-                            continue
-                        }
+                    if case .httpError(let code, let msg) = failure.error,
+                       try await shouldRetryClientCompatibility(code: code, message: msg) {
+                        continue
                     }
                     throw failure.error
                 }
@@ -676,16 +760,7 @@ final class LLMClient: Sendable {
                     if code == 504 && (msg.contains("akışı durdu") || streamTimeouts != nil) {
                         throw err
                     }
-                    if provider.kind == .evren && code == 403 && !evrenRecovered {
-                        let lowerMsg = msg.lowercased()
-                        if lowerMsg.contains("term") || lowerMsg.contains("şart") || lowerMsg.contains("accept") {
-                            evrenRecovered = true
-                            _ = try await acceptEvrenTerms(provider: provider)
-                            continue
-                        }
-                    }
-                    if (code == 400 || code == 422) && useReasoningParams {
-                        useReasoningParams = false
+                    if try await shouldRetryClientCompatibility(code: code, message: msg) {
                         continue
                     }
                     if cat == .transient && transientAttempts < 2 {
@@ -725,6 +800,7 @@ final class LLMClient: Sendable {
         stream: Bool,
         includeReasoningParams: Bool,
         includeStreamOptions: Bool,
+        includeParallelToolCalls: Bool,
         enableZDR: Bool,
         toolsJSON: [[String: Any]]?,
         streamTimeouts: (firstToken: TimeInterval, interChunk: TimeInterval)?,
@@ -780,6 +856,7 @@ final class LLMClient: Sendable {
                 stream: stream,
                 includeReasoningParams: includeReasoningParams,
                 includeStreamOptions: includeStreamOptions,
+                includeParallelToolCalls: includeParallelToolCalls,
                 enableZDR: enableZDR,
                 toolsJSON: toolsJSON,
                 streamTimeouts: streamTimeouts,
@@ -1053,7 +1130,7 @@ final class LLMClient: Sendable {
         if !stream {
             let (data, resp) = try await session.data(for: req)
             try validate(resp, data: data, provider: provider)
-            return try parseAnthropicJSONResponse(data, fallbackModel: model, started: started, onDelta: onDelta)
+            return try parseAnthropicJSONResponse(data, fallbackModel: model, started: started, onDelta: onDelta).attachingRateLimits(from: resp)
         }
 
         let tracker = StreamProgressTracker()
@@ -1176,7 +1253,7 @@ final class LLMClient: Sendable {
                     cachedTokens: usageTotals.cached,
                     cacheCreationTokens: usageTotals.cacheCreation,
                     opaqueReasoning: opaque
-                )
+                ).attachingRateLimits(from: http)
             }
 
             group.addTask {
@@ -1362,7 +1439,7 @@ final class LLMClient: Sendable {
         if !stream {
             let (data, resp) = try await session.data(for: req)
             try validate(resp, data: data, provider: provider)
-            return try parseOpenAIResponsesJSON(data, fallbackModel: model, provider: provider, started: started, onDelta: onDelta)
+            return try parseOpenAIResponsesJSON(data, fallbackModel: model, provider: provider, started: started, onDelta: onDelta).attachingRateLimits(from: resp)
         }
 
         let tracker = StreamProgressTracker()
@@ -1478,7 +1555,7 @@ final class LLMClient: Sendable {
                     cachedTokens: usageTotals.cached,
                     reasoningTokens: usageTotals.reasoning,
                     opaqueReasoning: encryptedReasoning.isEmpty ? nil : OpaqueReasoningState(providerKind: .openai, openAIEncryptedItem: encryptedReasoning)
-                )
+                ).attachingRateLimits(from: http)
             }
 
             group.addTask {
@@ -1663,7 +1740,7 @@ final class LLMClient: Sendable {
         if !stream {
             let (data, resp) = try await session.data(for: req)
             try validate(resp, data: data, provider: provider)
-            return try parseGeminiJSONResponse(data, fallbackModel: cleanModel, provider: provider, started: started, onDelta: onDelta)
+            return try parseGeminiJSONResponse(data, fallbackModel: cleanModel, provider: provider, started: started, onDelta: onDelta).attachingRateLimits(from: resp)
         }
 
         let tracker = StreamProgressTracker()
@@ -1751,7 +1828,7 @@ final class LLMClient: Sendable {
                     cachedTokens: usageTotals.cached,
                     reasoningTokens: usageTotals.reasoning,
                     opaqueReasoning: thoughtSignature.isEmpty ? nil : OpaqueReasoningState(providerKind: .gemini, geminiThoughtSignature: thoughtSignature)
-                )
+                ).attachingRateLimits(from: http)
             }
 
             group.addTask {
@@ -1822,6 +1899,7 @@ final class LLMClient: Sendable {
         stream: Bool,
         includeReasoningParams: Bool = true,
         includeStreamOptions: Bool = true,
+        includeParallelToolCalls: Bool = true,
         enableZDR: Bool = false,
         toolsJSON: [[String: Any]]? = nil,
         streamTimeouts: (firstToken: TimeInterval, interChunk: TimeInterval)? = nil,
@@ -1880,8 +1958,10 @@ final class LLMClient: Sendable {
         }
         if let toolsJSON, !toolsJSON.isEmpty {
             payloadDict["tools"] = toolsJSON
-            payloadDict["parallel_tool_calls"] = true
-            payloadDict["tool_choice"] = "auto"
+            if includeParallelToolCalls {
+                payloadDict["parallel_tool_calls"] = true
+                payloadDict["tool_choice"] = "auto"
+            }
         }
         if includeReasoningParams && Self.usesEvrenReasoningParams(provider: provider, model: model) {
             let effort = Self.recommendedReasoningEffort(provider: provider, model: model, messageCount: messages.count)
@@ -1895,7 +1975,7 @@ final class LLMClient: Sendable {
         }
         let body = try JSONSerialization.data(withJSONObject: payloadDict)
         let firstTokenTimeout: TimeInterval = streamTimeouts?.firstToken
-            ?? ((provider.kind == .evren || provider.kind == .openRouter || provider.kind == .kilo) ? 22.0 : 20.0)
+            ?? ((provider.kind == .evren || provider.kind == .openRouter || provider.kind == .kilo || provider.kind == .opencodeZen || provider.kind == .routeway || provider.kind == .pollinations || provider.kind == .ovhcloud) ? 22.0 : 20.0)
         let interChunkTimeout: TimeInterval = streamTimeouts?.interChunk ?? 25.0
         var req = try buildRequest(provider: provider, path: "/chat/completions", method: "POST", body: body)
         req.timeoutInterval = max(55.0, firstTokenTimeout + 15.0)
@@ -1903,7 +1983,7 @@ final class LLMClient: Sendable {
         if !stream {
             let (data, resp) = try await session.data(for: req)
             try validate(resp, data: data, provider: provider)
-            return try parseJSONResponse(data, provider: provider, fallbackModel: model, started: started, onDelta: onDelta)
+            return try parseJSONResponse(data, provider: provider, fallbackModel: model, started: started, onDelta: onDelta).attachingRateLimits(from: resp)
         }
 
         let tracker = StreamProgressTracker()
@@ -2036,7 +2116,7 @@ final class LLMClient: Sendable {
                 }
 
                 if !sawSSE && !rawFallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return try parseJSONResponse(Data(rawFallback.utf8), provider: provider, fallbackModel: model, started: started, onDelta: onDelta)
+                    return try parseJSONResponse(Data(rawFallback.utf8), provider: provider, fallbackModel: model, started: started, onDelta: onDelta).attachingRateLimits(from: http)
                 }
 
                 // Extract <think> BEFORE appending native tool tags so an unclosed <think> cannot truncate tool calls.
@@ -2060,7 +2140,7 @@ final class LLMClient: Sendable {
                     outputTokens: usageTotals.output,
                     cachedTokens: usageTotals.cached,
                     reasoningTokens: usageTotals.reasoning
-                )
+                ).attachingRateLimits(from: http)
             }
 
             group.addTask {
@@ -2230,6 +2310,11 @@ final class LLMClient: Sendable {
             env.removeValue(forKey: key)
         }
         env["PATH"] = PowerShellTools.extendedEnvPath()
+        if (env["XDG_CACHE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            let xdgCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache").path
+            try? FileManager.default.createDirectory(atPath: xdgCache, withIntermediateDirectories: true)
+            env["XDG_CACHE_HOME"] = xdgCache
+        }
         return env
     }
 
@@ -2556,7 +2641,7 @@ final class LLMClient: Sendable {
             let stallTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
             stallTimer.schedule(deadline: .now() + 5.0, repeating: 5.0)
             stallTimer.setEventHandler {
-                if cliIdleSeconds() >= 95.0 {
+                if cliIdleSeconds() >= 55.0 {
                     stalledBox.value = true
                     holder.terminate()
                 }
@@ -2807,7 +2892,7 @@ final class LLMClient: Sendable {
             try Task.checkCancellation()
 
             if stalledBox.value {
-                throw LLMClientError.cliError(408, "Antigravity CLI (agy) 95 sn yanıt vermeden durdu; sıradaki modele geçiliyor.")
+                throw LLMClientError.cliError(408, "Antigravity CLI (agy) 55 sn yanıt vermeden durdu; sıradaki modele geçiliyor.")
             }
             if timedOutBox.value {
                 throw LLMClientError.cliError(408, "Antigravity CLI (agy) 300 sn zaman aşımına uğradı.")

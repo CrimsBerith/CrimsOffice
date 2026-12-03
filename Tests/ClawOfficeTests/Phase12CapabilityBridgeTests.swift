@@ -44,6 +44,22 @@ final class Phase12CapabilityBridgeTests: XCTestCase {
 
         let badLang = await CapabilityBridgeService.runSandboxCode(language: "ruby", code: "puts 1")
         XCTAssertFalse(badLang.succeeded)
+
+        // Sandbox blocks outside writes & network access via seatbelt profile
+        let sentinelURL = tmpDir.appendingPathComponent("outside_sandbox_write.txt")
+        let escapeWrite = await CapabilityBridgeService.runSandboxCode(
+            language: "python",
+            code: "open(\(String(reflecting: sentinelURL.path)), 'w').write('pwned')"
+        )
+        XCTAssertFalse(escapeWrite.succeeded, "Sandbox must deny file writes outside its temporary directory")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinelURL.path))
+
+        let blockedDangerous = await CapabilityBridgeService.runSandboxCode(
+            language: "zsh",
+            code: "rm -rf Sources"
+        )
+        XCTAssertFalse(blockedDangerous.succeeded)
+        XCTAssertTrue(blockedDangerous.output.contains("yasaklı"))
     }
 
     // 3. AAIF Skill Frontmatter + Discovery + Progressive Activation

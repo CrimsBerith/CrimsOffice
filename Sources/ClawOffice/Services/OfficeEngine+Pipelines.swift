@@ -15,27 +15,36 @@ extension OfficeEngine {
         rearrangeFlow: String = ""
     ) {
         let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isRunningPipeline, !trimmed.isEmpty, !participantIds.isEmpty else { return }
+        guard !trimmed.isEmpty, !participantIds.isEmpty else { return }
 
         let pToken = UUID()
+        let wasIdle = activePipelineTasks.isEmpty
         pipelineToken = pToken
         isRunningPipeline = true
-        lastPipelineOutputs = []
-        lastBuildVerification = nil
-        blackboard.clear()
+        if wasIdle {
+            lastPipelineOutputs = []
+            lastBuildVerification = nil
+            blackboard.clear()
+        }
         blackboard.write(key: "goal", value: trimmed, authorAgent: "Kullanıcı")
-        pipelineStatusText = mode == .swarms
-            ? "Swarms (\(swarmTopology.rawValue)) oturumu hazırlanıyor..."
-            : "Ajanlar toplantı odasında toplanıyor..."
-        log(.info, source: "Ofis Görevi", "Başlatıldı: \(mode.rawValue) (\(participantIds.count) ajan)")
+        let parallelCount = activePipelineTasks.count + 1
+        pipelineStatusText = parallelCount > 1
+            ? "\(parallelCount) eşzamanlı ekip/Swarms akışı çalışıyor..."
+            : (mode == .swarms
+                ? "Swarms (\(swarmTopology.rawValue)) oturumu hazırlanıyor..."
+                : "Ajanlar toplantı odasında toplanıyor...")
+        log(.info, source: "Ofis Görevi", "Başlatıldı: \(mode.rawValue) (\(participantIds.count) ajan · aktif akış: \(parallelCount))")
 
-        pipelineTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
+                self.activePipelineTasks.removeValue(forKey: pToken)
                 if self.pipelineToken == pToken {
-                    self.isRunningPipeline = false
                     self.pipelineTask = nil
                     self.pipelineToken = nil
+                }
+                self.isRunningPipeline = !self.activePipelineTasks.isEmpty
+                if !self.isRunningPipeline {
                     self.recallAllAgentsToDesks()
                 }
             }
@@ -56,6 +65,8 @@ extension OfficeEngine {
                 await self.runLiveDebate(goal: trimmed, participantIds: participantIds, rounds: max(2, min(4, debateRounds)))
             case .projectSprint:
                 await self.runAutonomousProjectSprint(goal: trimmed, participantIds: participantIds)
+            case .appStudioSprint:
+                await self.runAppStudioSprint(goal: trimmed, participantIds: participantIds)
             case .sequential:
                 var ctx = "ANA HEDEF:\n\(trimmed)"
                 var prevId: UUID? = nil
@@ -98,7 +109,7 @@ extension OfficeEngine {
 
             let newEdits = self.fileEdits.filter { !editIdsBefore.contains($0.id) && !$0.rolledBack }.map(\.relativePath)
             let combinedEdited = newEdits + swarmEditedPaths
-            if !Task.isCancelled && mode != .projectSprint && !combinedEdited.isEmpty {
+            if !Task.isCancelled && mode != .projectSprint && mode != .appStudioSprint && !combinedEdited.isEmpty {
                 await self.verifyPipelineBuildGate(label: mode.rawValue, editedPaths: combinedEdited)
             }
 
@@ -108,10 +119,12 @@ extension OfficeEngine {
 
             if Task.isCancelled {
                 self.pipelineStatusText = "Görev durduruldu."
-            } else {
+            } else if self.activePipelineTasks.count <= 1 {
                 self.pipelineStatusText = "Görev tamamlandı (\(self.lastPipelineOutputs.count) çıktı)."
             }
         }
+        pipelineTask = task
+        activePipelineTasks[pToken] = task
     }
 
     private func verifyPipelineBuildGate(label: String, editedPaths: [String]) async {
@@ -129,7 +142,59 @@ extension OfficeEngine {
         } else {
             lastBuildVerification = (false, "⚠️ `\(verifyCmd)` (\(label)) başarısız")
             log(.warning, source: "Build Gate", "⚠️ \(label): `\(verifyCmd)` başarısız.")
+            if shouldPersistMemory {
+                memoryService.recordLearningEpisode(
+                    projectId: currentProjectId,
+                    category: .buildError,
+                    agentRole: label,
+                    triggerPattern: String(res.output.prefix(200)),
+                    failureContext: "Pipeline Build Gate: \(verifyCmd)",
+                    rootCause: String(res.output.prefix(400)),
+                    avoidanceRule: "Ekip çıktısını uygulamadan önce `\(verifyCmd)` derleme sözleşmesini ve dosya tiplerini doğrula.",
+                    severity: 2,
+                    resolved: false,
+                    knownSecrets: knownSecretsForRedaction()
+                )
+            }
         }
+    }
+
+    /// Ensures multi-agent pipelines/tools have complementary specialists when starting from a solo-agent office.
+    @MainActor
+    func ensureComplementaryTeam(
+        for baseParticipants: [OfficeAgent],
+        requester: OfficeAgent? = nil,
+        minimumCount: Int = 2,
+        targetCount: Int = 3
+    ) -> [OfficeAgent] {
+        var result = baseParticipants
+        guard result.count < minimumCount else { return result }
+        let caller = requester ?? result.first ?? agents.first
+        let specs: [(name: String, title: String, emoji: String, prompt: String)] = [
+            ("Kodcu", "Kıdemli Uygulama Geliştirici", "⚡️", "Görevdeki kodlama, teknik çözüm ve uygulama adımlarını hızlıca uygular."),
+            ("Denetçi", "Kalite, Güvenlik & Test Uzmanı", "🛡️", "Çıktıları sınır durumları, doğruluk ve test kapısı açısından denetler.")
+        ]
+        for s in specs where result.count < targetCount {
+            if let existing = agents.first(where: { $0.name.lowercased() == s.name.lowercased() }) {
+                if !result.contains(where: { $0.id == existing.id }) {
+                    result.append(existing)
+                }
+                continue
+            }
+            let res = hireAgent(
+                name: s.name,
+                title: s.title,
+                emoji: s.emoji,
+                modelId: "auto",
+                systemPrompt: s.prompt,
+                temperature: 0.25,
+                hiredBy: caller
+            )
+            if res.success, let hired = agents.first(where: { $0.name.lowercased() == s.name.lowercased() }) {
+                result.append(hired)
+            }
+        }
+        return result
     }
 
     @discardableResult
@@ -140,8 +205,13 @@ extension OfficeEngine {
         maxLoops: Int,
         rearrangeFlow: String
     ) async -> [String] {
-        let participants = participantIds.compactMap { id in agents.first(where: { $0.id == id }) }
+        var participants = participantIds.compactMap { id in agents.first(where: { $0.id == id }) }
         guard !participants.isEmpty else { return [] }
+        let requiredForTopology = max(2, topology.minAgents)
+        if participants.count < requiredForTopology {
+            participants = ensureComplementaryTeam(for: participants, minimumCount: requiredForTopology, targetCount: max(3, requiredForTopology))
+        }
+        let activeParticipantIds = participants.map(\.id)
 
         for (idx, a) in participants.enumerated() {
             if let ai = agents.firstIndex(where: { $0.id == a.id }) {
@@ -164,9 +234,9 @@ extension OfficeEngine {
             log(.warning, source: "Swarms", "Daemon erişilemedi (\(boot.message)); yerel Swift akışına geçiliyor.")
             pipelineStatusText = "Swarms çevrimdışı; yerel çoklu ajan akışına geçildi..."
             if participants.count >= 2 && (topology == .debateWithJudge || topology == .groupChat || topology == .roundRobin) {
-                await runLiveDebate(goal: goal, participantIds: participantIds, rounds: 2)
-            } else {
-                for id in participantIds {
+                await runLiveDebate(goal: goal, participantIds: activeParticipantIds, rounds: 2)
+            } else if topology == .sequentialWorkflow || topology == .agentRearrange {
+                for id in activeParticipantIds {
                     if Task.isCancelled { break }
                     if let a = agents.first(where: { $0.id == id }),
                        let out = await executeTurn(agentId: id, prompt: "SWARMS YEDEK GÖREVİ:\n\(goal)", zone: .meetingRoom) {
@@ -174,6 +244,8 @@ extension OfficeEngine {
                         blackboard.write(key: "swarms-fallback:\(a.name)", value: out, authorAgent: a.name)
                     }
                 }
+            } else {
+                await runParallelSwarmsFallback(goal: goal, participantIds: activeParticipantIds, promptPrefix: "SWARMS PARALEL YEDEK GÖREVİ")
             }
             return []
         }
@@ -212,7 +284,7 @@ extension OfficeEngine {
             retryPolicy: SwarmsRetryPolicy(maxRetries: 3, initialDelay: 1.0, multiplier: 2.0),
             blackboardSummary: blackboard.snapshotSummary(),
             ragSnippets: ragHits.map { "[\($0.source)] \(String($0.snippet.prefix(500)))" },
-            budgetMaxUSD: budgetPolicy.maxTaskUSD,
+            budgetMaxUSD: 0.0,
             enableZDR: enableZDR
         )
 
@@ -271,23 +343,80 @@ extension OfficeEngine {
             return res.editedFiles
         } catch {
             if Task.isCancelled { return [] }
-            log(.warning, source: "Swarms", "Çalıştırma hatası (\(error.localizedDescription)); yerel Swift tartışmasına geçiliyor.")
+            log(.warning, source: "Swarms", "Çalıştırma hatası (\(error.localizedDescription)); yerel Swift akışına geçiliyor.")
             pipelineStatusText = "Swarms hatası sonrası yerel yedek akış çalışıyor..."
-            await runLiveDebate(goal: goal, participantIds: participantIds, rounds: 2)
+            if participants.count >= 2 && (topology == .debateWithJudge || topology == .groupChat || topology == .roundRobin) {
+                await runLiveDebate(goal: goal, participantIds: activeParticipantIds, rounds: 2)
+            } else {
+                await runParallelSwarmsFallback(goal: goal, participantIds: activeParticipantIds, promptPrefix: "SWARMS PARALEL YEDEK GÖREVİ")
+            }
             return []
         }
     }
 
+    private func runParallelSwarmsFallback(goal: String, participantIds: [UUID], promptPrefix: String) async {
+        await withTaskGroup(of: (UUID, String?).self) { group in
+            for id in participantIds {
+                group.addTask { @MainActor in
+                    let out = await self.executeTurn(
+                        agentId: id,
+                        prompt: "\(promptPrefix):\n\(goal)",
+                        zone: .meetingRoom
+                    )
+                    return (id, out)
+                }
+            }
+            for await (id, out) in group {
+                if let out, let a = self.agents.first(where: { $0.id == id }) {
+                    self.lastPipelineOutputs.append((a.name, a.title, a.modelId, out))
+                    self.blackboard.write(key: "swarms-fallback:\(a.name)", value: out, authorAgent: a.name)
+                    self.recordDialogue(from: a, toName: "Ekip", content: String(out.prefix(220)), kind: .debate)
+                }
+            }
+        }
+    }
+
     private func runLiveDebate(goal: String, participantIds: [UUID], rounds: Int) async {
+        let initialAgents = participantIds.compactMap { id in agents.first(where: { $0.id == id }) }
+        let debateAgents = ensureComplementaryTeam(for: initialAgents, minimumCount: 2, targetCount: 2)
+        let activeParticipantIds = debateAgents.isEmpty ? participantIds : debateAgents.map(\.id)
         var transcript = "TOPLANTI KONUSU: \(goal)"
         var lastSpeakerId: UUID? = nil
-        let effectiveRounds = participantIds.count < 2 ? 1 : rounds
-        if participantIds.count < 2 {
+        let effectiveRounds = activeParticipantIds.count < 2 ? 1 : rounds
+        if activeParticipantIds.count < 2 {
             log(.warning, source: "Toplantı", "Tartışma modu için en az 2 ajan önerilir; tek ajan derin analizi çalıştırılıyor.")
         }
 
         for round in 1...effectiveRounds {
-            for id in participantIds {
+            if round == 1 && effectiveRounds > 1 && activeParticipantIds.count >= 2 {
+                // Round 1 opening positions are independent and run concurrently so participants don't stall waiting on each other.
+                pipelineStatusText = "Tur 1/\(effectiveRounds) — \(activeParticipantIds.count) ajan paralel açılış görüşünü hazırlıyor..."
+                let openingResults = await withTaskGroup(of: (Int, UUID, String?).self) { group in
+                    for (idx, id) in activeParticipantIds.enumerated() {
+                        group.addTask { @MainActor in
+                            guard let a = self.agents.first(where: { $0.id == id }) else { return (idx, id, nil) }
+                            let openPrompt = "CANLI EKİP TARTIŞMASI (Tur 1/\(effectiveRounds))\nKonu: \(goal)\n\nRolün (\(a.title)) kapsamında açılış görüşünü ve somut teknik önerini kısa, net ve tartışmaya açık biçimde sun."
+                            let out = await self.executeTurn(agentId: id, prompt: openPrompt, zone: .meetingRoom)
+                            return (idx, id, out)
+                        }
+                    }
+                    var rows: [(Int, UUID, String?)] = []
+                    for await row in group { rows.append(row) }
+                    return rows.sorted { $0.0 < $1.0 }
+                }
+                for (_, id, maybeOut) in openingResults {
+                    guard let out = maybeOut, let a = agents.first(where: { $0.id == id }) else { continue }
+                    lastPipelineOutputs.append(("\(a.name) (Tur \(round))", a.title, a.modelId, out))
+                    blackboard.write(key: "debate:\(a.name):r\(round)", value: out, authorAgent: a.name)
+                    recordDialogue(from: a, toName: "Toplantı Odası", content: String(out.prefix(280)), kind: .debate)
+                    transcript += "\n\n[\(a.name) — \(a.title) (Tur \(round))]:\n\(String(out.prefix(2000)))"
+                    transcript = ContextCompactor.compactDebateTranscript(transcript, goal: goal, maxChars: 12_000)
+                    lastSpeakerId = id
+                }
+                continue
+            }
+
+            for id in activeParticipantIds {
                 if Task.isCancelled { return }
                 guard let a = agents.first(where: { $0.id == id }) else { continue }
                 pipelineStatusText = "Tur \(round)/\(effectiveRounds) — \(a.emoji) \(a.name) söz aldı..."
@@ -331,19 +460,23 @@ extension OfficeEngine {
         }
 
         let pToken = UUID()
+        let wasIdle = activePipelineTasks.isEmpty
         pipelineToken = pToken
         isRunningPipeline = true
-        lastPipelineOutputs = []
+        if wasIdle { lastPipelineOutputs = [] }
         pipelineStatusText = "Duraklatılmış sprint (Faz \(max(1, session.currentIteration))/4) sürdürülüyor..."
         log(.info, source: "Sprint Kurtarma", "Faz \(max(1, session.currentIteration))/4'ten devam ediliyor.")
 
-        pipelineTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
+                self.activePipelineTasks.removeValue(forKey: pToken)
                 if self.pipelineToken == pToken {
-                    self.isRunningPipeline = false
                     self.pipelineTask = nil
                     self.pipelineToken = nil
+                }
+                self.isRunningPipeline = !self.activePipelineTasks.isEmpty
+                if !self.isRunningPipeline {
                     self.recallAllAgentsToDesks()
                 }
             }
@@ -358,6 +491,8 @@ extension OfficeEngine {
                 self.pipelineStatusText = "Kurtarılan sprint tamamlandı (\(self.lastPipelineOutputs.count) çıktı)."
             }
         }
+        pipelineTask = task
+        activePipelineTasks[pToken] = task
     }
 
     private func runAutonomousProjectSprint(
@@ -446,6 +581,7 @@ extension OfficeEngine {
 
         if startFromIteration <= 3, autoVerifyBuild, let buildCmd = PowerShellTools.detectBuildCommand(workspacePath: workspacePath, customOverride: customBuildCommand) {
             var attempt = 0
+            var lastSprintFailurePattern = ""
             while attempt <= 2 {
                 if Task.isCancelled { checkpointSprint(iteration: 3, status: .paused); return }
                 let label = attempt == 0 ? "İlk Kontrol" : "Onarım Sonrası \(attempt)/2"
@@ -455,12 +591,39 @@ extension OfficeEngine {
                 if buildRes.succeeded {
                     lastBuildVerification = (true, "✅ `\(buildCmd)` hatasız geçti!")
                     log(.success, source: "Build Gate", "`\(buildCmd)` başarılı.")
+                    if attempt > 0, shouldPersistMemory, !lastSprintFailurePattern.isEmpty {
+                        let lang = PowerShellTools.detectBuildCommand(workspacePath: workspacePath, customOverride: customBuildCommand)?.contains("swift") == true ? "swift" : "code"
+                        memoryService.saveVerifiedBugRecipe(
+                            pattern: lastSprintFailurePattern,
+                            rootCause: "Sprint Build Gate (\(attempt) onarım)",
+                            fixRecipe: String((lastPipelineOutputs.last?.output ?? buildCmd).prefix(500)),
+                            language: lang,
+                            verificationCmd: buildCmd,
+                            verified: true,
+                            knownSecrets: knownSecretsForRedaction(),
+                            projectId: currentProjectId
+                        )
+                        memoryService.recordLearningEpisode(
+                            projectId: currentProjectId,
+                            category: .buildError,
+                            agentRole: coderAgent?.title ?? "Yazılımcı",
+                            triggerPattern: lastSprintFailurePattern,
+                            failureContext: "Proje Sprint Build Gate: \(buildCmd)",
+                            rootCause: "Sprint içi derleme hatası \(attempt) adımda onarıldı.",
+                            avoidanceRule: "Plan aşamasında ilgili modüllerin derleme uyumluluğunu doğrula (`\(buildCmd)`).",
+                            verifiedFix: String((lastPipelineOutputs.last?.output ?? buildCmd).prefix(400)),
+                            severity: 2,
+                            resolved: true,
+                            knownSecrets: knownSecretsForRedaction()
+                        )
+                    }
                     blackboard.write(key: "sprint:build_gate", value: "PASSED: \(buildCmd)", authorAgent: "Build Gate")
                     recordDialogue(from: nil, toName: "Ekip", content: "✅ Derleme/Test geçti: `\(buildCmd)`", kind: .buildFix)
                     sprintContext += "\n\n--- BUILD DOĞRULAMA: BAŞARILI (`\(buildCmd)`) ---"
                     checkpointSprint(iteration: 4, status: .running)
                     break
                 } else {
+                    lastSprintFailurePattern = String(buildRes.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220))
                     lastBuildVerification = (false, "⚠️ `\(buildCmd)` hata verdi (\(label))")
                     if !allowFileWrites {
                         log(.warning, source: "Build Gate", "Derleme hatası tespit edildi; dosya yazma kapalı olduğu için otomatik onarım atlandı.")
@@ -468,6 +631,20 @@ extension OfficeEngine {
                         break
                     }
                     if attempt == 2 {
+                        if shouldPersistMemory {
+                            memoryService.recordLearningEpisode(
+                                projectId: currentProjectId,
+                                category: .buildError,
+                                agentRole: coderAgent?.title ?? "Yazılımcı",
+                                triggerPattern: lastSprintFailurePattern,
+                                failureContext: "Proje Sprint Build Gate 2 onarım sonrası başarısız: \(buildCmd)",
+                                rootCause: String(buildRes.output.prefix(400)),
+                                avoidanceRule: "Büyük sprint değişikliğini daha küçük adımlara böl veya rollback checkpoint ile geri dön.",
+                                severity: 3,
+                                resolved: false,
+                                knownSecrets: knownSecretsForRedaction()
+                            )
+                        }
                         sprintContext += "\n\n--- BUILD HATASI (2 onarım sonrası) ---\n\(buildRes.output.prefix(2500))"
                         break
                     }
@@ -476,9 +653,13 @@ extension OfficeEngine {
                         showBeam(from: auditorId, to: coderId, label: "🔧 Onarım #\(attempt + 1)", accentHex: "#EF4444", duration: 5.0)
                         recordDialogue(from: nil, toName: coder.name, content: "Build hatası yakalandı, otomatik onarım \(attempt + 1)/2 başlatıldı.", kind: .buildFix)
                         let fixPrompt = "OTOMATİK ONARIM (Deneme \(attempt + 1)/2)\n`\(buildCmd)` komutu şu hatayla başarısız oldu:\n```\n\(buildRes.output.prefix(3500))\n```\nKök nedeni bul ve `patch_file` / `write_file` ile hatayı düzelt."
-                        if let fixOut = await executeTurn(agentId: coderId, prompt: fixPrompt, zone: .desk) {
-                            lastPipelineOutputs.append((coder.name, "Otomatik Onarım #\(attempt + 1)", coder.modelId, fixOut))
+                        guard let fixOut = await executeTurn(agentId: coderId, prompt: fixPrompt, zone: .desk) else {
+                            sprintContext += "\n\n--- BUILD ONARIMI ATLANDI (Sağlayıcı yanıt vermedi) ---"
+                            break
                         }
+                        lastPipelineOutputs.append((coder.name, "Otomatik Onarım #\(attempt + 1)", coder.modelId, fixOut))
+                    } else {
+                        break
                     }
                     attempt += 1
                 }
@@ -496,8 +677,233 @@ extension OfficeEngine {
                 lastPipelineOutputs.append((auditor.name, "4. Güvenlik & Kalite Denetimi", auditor.modelId, out4))
                 blackboard.write(key: "sprint:audit", value: out4, authorAgent: auditor.name)
                 recordDialogue(from: auditor, toName: "Ekip", content: "Denetim: " + String(out4.prefix(220)), kind: .debate)
+            } else if Task.isCancelled {
+                checkpointSprint(iteration: 4, status: .paused)
+                return
             }
         }
+        if Task.isCancelled { checkpointSprint(iteration: 4, status: .paused); return }
         checkpointSprint(iteration: 4, status: .completed)
+    }
+
+    // MARK: - 5-Phase Professional App Studio Sprint (Spec + Parallel Code/Icon + SDK Build + Runtime Vision QA + Release)
+
+    private func runAppStudioSprint(goal: String, participantIds: [UUID]) async {
+        func findRole(_ keywords: [String], excluding: Set<UUID> = []) -> UUID? {
+            participantIds.first { pid in
+                guard !excluding.contains(pid), let a = agents.first(where: { $0.id == pid }) else { return false }
+                let low = "\(a.name) \(a.title)".lowercased()
+                return keywords.contains { low.contains($0) }
+            }
+        }
+
+        let architectId = findRole(["atlas", "mimar", "architect"]) ?? participantIds[0]
+        let coderId = findRole(["kod", "yazılım", "developer", "swift", "coder"], excluding: [architectId])
+            ?? participantIds.first(where: { $0 != architectId })
+            ?? architectId
+        let designerId = findRole(["tasarım", "design", "ui", "ux", "prisma"], excluding: [architectId, coderId])
+        let auditorId = findRole(["denet", "kalkan", "audit", "qa", "güvenlik"], excluding: [architectId, coderId])
+            ?? participantIds.last
+            ?? architectId
+
+        let plan = ProjectBuildProfile.resolvePlan(workspacePath: workspacePath, customOverride: customBuildCommand)
+        let lowGoal = goal.lowercased()
+        let isGameSprint = plan.platform == .iosGameSpriteKit || plan.platform == .iosGameRealityKit || plan.platform == .unityMobile
+            || lowGoal.contains("oyun") || lowGoal.contains("game") || lowGoal.contains("spritekit") || lowGoal.contains("realitykit") || lowGoal.contains("unity")
+        var sprintNotes = "APP STÜDYO SPRINT HEDEFİ:\n\(goal)\nProje: \(workspacePath) [\(plan.platform.displayLabel)]"
+
+        // Faz 1/5: UX & Teknik Mimari Plan
+        if let arch = agents.first(where: { $0.id == architectId }) {
+            pipelineStatusText = "App Stüdyo 1/5 (UX & Mimari): \(arch.name) tasarlıyor..."
+            let gameSpecExtra = isGameSprint
+                ? "\nOyun Odaklı Kurallar: Core loop, 3s Game Feel/Juice (parçacık, ekran sarsıntısı, CoreHaptics, ses), FTUE onboarding, deneme dağılımlı zorluk eğrisi, Faucet/Sink ekonomisi ve StoreKit 2 + GameKit tasarımını netleştir (`ios_game_spritekit`, `ios_game_realitykit` veya `unity_mobile`)."
+                : ""
+            let p1 = """
+            \(sprintNotes)
+
+            [APP STÜDYO AŞAMA 1/5 — MİMARİ & UX PLAN]
+            Projeyi incele. Eksik iskelet varsa `invoke_deferred_tool(scaffold_app_project)` kullan veya dosya yapısını netleştir.
+            Ekran ağacını, 4/8pt tasarım tokenlarını, erişilebilirlik kurallarını ve değişecek/eklenecek dosyaları çıkar.\(gameSpecExtra)
+            """
+            if let out1 = await executeTurn(agentId: architectId, prompt: p1, zone: .meetingRoom) {
+                lastPipelineOutputs.append((arch.name, "1. App Stüdyo Mimari", arch.modelId, out1))
+                blackboard.write(key: "studio:arch", value: out1, authorAgent: arch.name)
+                sprintNotes += "\n\n--- MİMARİ & UX (\(arch.name)) ---\n\(String(out1.prefix(2400)))"
+            }
+        }
+        if Task.isCancelled { return }
+
+        // Faz 2/5: Paralel Uygulama Kodlama + Marka / AppIcon Üretimi
+        let coderName = agents.first(where: { $0.id == coderId })?.name ?? "Kodlayıcı"
+        pipelineStatusText = "App Stüdyo 2/5 (Kod + İkon): \(coderName) ve varlık üretimi çalışıyor..."
+        let appTitle = URL(fileURLWithPath: workspacePath).lastPathComponent
+        let iconTask = Task { @MainActor [weak self] () -> String? in
+            guard let self else { return nil }
+            if let designerId, designerId != coderId, designerId != architectId {
+                let dp = "Proje (\(appTitle)) için `generate_app_icon` veya `generate_image` aracını kullanarak yüksek kontrastlı özgün marka ikonu / AppIcon üret."
+                return await self.executeTurn(agentId: designerId, prompt: dp, zone: .desk)
+            }
+            if self.allowFileWrites, let png = AppIconFactory.renderDeterministicBrandPNG(appName: appTitle) {
+                if plan.platform.isIOSAppOrGame || plan.platform == .macosApp {
+                    let catalogURL = URL(fileURLWithPath: self.workspacePath).appendingPathComponent("Assets.xcassets/AppIcon.appiconset", isDirectory: true)
+                    return AppIconFactory.generateAppIconSet(fromSourceData: png, appIconSetURL: catalogURL).message
+                } else {
+                    let pubURL = URL(fileURLWithPath: self.workspacePath).appendingPathComponent("public", isDirectory: true)
+                    return AppIconFactory.generateWebIconBundle(fromSourceData: png, publicDirURL: pubURL).message
+                }
+            }
+            return nil
+        }
+
+        let gameCodeExtra = isGameSprint
+            ? (plan.platform == .unityMobile
+                ? " Unity C# Update içinde sıfır GC (`RaycastNonAlloc`, `ObjectPool<T>`, cached `Camera.main`), `FixedUpdate` fizik, URP ASTC/SRP Batcher ve `IPostprocessBuildWithReport` (`StoreKit`/`GameKit`) kurallarını uygula."
+                : " SpriteKit/RealityKit döngüsünde sabit `dt` clamp (`1/30` sn), SwiftUI HUD ayrımı (`SpriteView`/`RealityView`) ve gerçek oynanabilir oyun döngüsü uygula.")
+            : ""
+        let p2 = allowFileWrites
+            ? "\(sprintNotes)\n\n[APP STÜDYO AŞAMA 2/5 — UYGULAMA GELİŞTİRME]\nPlanlanan dosyaları `patch_file`/`write_file` ile eksiksiz uygula; sahte `Lorem ipsum` veya kırık görsel bırakma.\(gameCodeExtra)"
+            : "\(sprintNotes)\n\n[SALT-OKUNUR MOD]\nDosya yazma kapalı; yama önerisi üret."
+        async let codeOutTask = executeTurn(agentId: coderId, prompt: p2, zone: .desk)
+        let (codeOut, iconResult) = await (codeOutTask, iconTask.value)
+
+        if let codeOut {
+            lastPipelineOutputs.append((coderName, "2. Uygulama Kodu", agents.first(where: { $0.id == coderId })?.modelId ?? "", codeOut))
+            blackboard.write(key: "studio:code", value: codeOut, authorAgent: coderName)
+            sprintNotes += "\n\n--- UYGULAMA (\(coderName)) ---\n\(String(codeOut.prefix(2200)))"
+        }
+        if let iconResult, !iconResult.isEmpty {
+            lastPipelineOutputs.append(("Marka & İkon Fabrikası", "2b. AppIcon / Görsel Varlıklar", "CoreGraphics/Bridge", iconResult))
+            sprintNotes += "\n\n--- MARKA & İKON ---\n\(iconResult)"
+        }
+        if Task.isCancelled { return }
+
+        // Faz 3/5: SDK-Aware Build & Unit Test Kapısı (en fazla 2 otomatik onarım)
+        let refreshedPlan = ProjectBuildProfile.resolvePlan(workspacePath: workspacePath, customOverride: customBuildCommand)
+        if autoVerifyBuild, let buildCmd = refreshedPlan.buildCommand {
+            var attempt = 0
+            while attempt <= 2 {
+                if Task.isCancelled { return }
+                pipelineStatusText = "App Stüdyo 3/5 (Build Gate): `\(buildCmd)`..."
+                let buildRes = await PowerShellTools.runCommand(buildCmd, workspacePath: workspacePath, wrapWithRTK: enableRTKProxy)
+                if buildRes.succeeded {
+                    lastBuildVerification = (true, "✅ [App Stüdyo] `\(buildCmd)` hatasız geçti!")
+                    blackboard.write(key: "studio:build", value: "PASSED: \(buildCmd)", authorAgent: "Build Gate")
+                    sprintNotes += "\n\n--- BUILD GATE: BAŞARILI (`\(buildCmd)`) ---"
+                    break
+                }
+                lastBuildVerification = (false, "⚠️ `\(buildCmd)` başarısız")
+                if !allowFileWrites || attempt == 2 {
+                    if shouldPersistMemory {
+                        memoryService.recordLearningEpisode(
+                            projectId: currentProjectId,
+                            category: .buildError,
+                            agentRole: agents.first(where: { $0.id == coderId })?.title ?? "Kodlayıcı",
+                            triggerPattern: String(buildRes.output.prefix(200)),
+                            failureContext: "App Stüdyo Build Gate: \(buildCmd)",
+                            rootCause: String(buildRes.output.prefix(380)),
+                            avoidanceRule: "Kod üretimi sonrası `\(buildCmd)` hatasını önlemek için şema ve tipleri baştan doğrula.",
+                            severity: 3,
+                            resolved: false,
+                            knownSecrets: knownSecretsForRedaction()
+                        )
+                    }
+                    sprintNotes += "\n\n--- BUILD HATASI ---\n\(buildRes.output.prefix(2000))"
+                    break
+                }
+                let fixPrompt = "APP STÜDYO BUILD ONARIMI (\(attempt + 1)/2):\n`\(buildCmd)` hata verdi:\n```\n\(buildRes.output.prefix(3000))\n```\nDüzelt ve tekrar doğrula."
+                guard let fixOut = await executeTurn(agentId: coderId, prompt: fixPrompt, zone: .desk) else {
+                    sprintNotes += "\n\n--- BUILD ONARIMI ATLANDI ---"
+                    break
+                }
+                lastPipelineOutputs.append((coderName, "3. Build Onarım #\(attempt + 1)", "", fixOut))
+                attempt += 1
+            }
+        } else if let guidance = refreshedPlan.missingSDKGuidance {
+            sprintNotes += "\n\n--- SDK UYARISI ---\n\(guidance)"
+        }
+        if Task.isCancelled { return }
+
+        // Faz 4/5: Runtime Vision QA & En Fazla 2 Görsel Cila Turu
+        var polishCycle = 0
+        var lastQAReport: RuntimeQAChecklistReport? = nil
+        while polishCycle <= RuntimeVisionQAService.maxVisualPolishCycles {
+            if Task.isCancelled { return }
+            pipelineStatusText = "App Stüdyo 4/5 (Runtime Vision QA): Canlı önizleme test ediliyor..."
+            let qaReport = await RuntimeVisionQAService.runRuntimeQA(
+                workspacePath: workspacePath,
+                browser: browser,
+                providers: providers,
+                knownSecrets: knownSecretLiterals(),
+                agentName: coderName
+            )
+            lastQAReport = qaReport
+            if qaReport.passed || !allowFileWrites || polishCycle == RuntimeVisionQAService.maxVisualPolishCycles {
+                if !qaReport.passed && shouldPersistMemory {
+                    memoryService.recordLearningEpisode(
+                        projectId: currentProjectId,
+                        category: .qaFix,
+                        agentRole: "UI / QA",
+                        triggerPattern: qaReport.summary,
+                        failureContext: qaReport.telemetryErrors.joined(separator: " | "),
+                        rootCause: String(qaReport.visionFeedback.prefix(320)),
+                        avoidanceRule: "Ekran taşması, boş canvas veya console hatası bırakmadan 8.0/10 üstü tasarım doğrula.",
+                        severity: qaReport.blankScreenDetected ? 3 : 2,
+                        resolved: qaReport.passed,
+                        knownSecrets: knownSecretsForRedaction()
+                    )
+                }
+                lastPipelineOutputs.append(("Runtime Vision QA", "4. Canlı Görsel & Telemetri QA", "\(String(format: "%.1f", qaReport.scoreOutOfTen))/10", "\(qaReport.summary)\n\(qaReport.visionFeedback.prefix(900))"))
+                sprintNotes += "\n\n--- RUNTIME VISION QA ---\n\(qaReport.summary)"
+                break
+            }
+            polishCycle += 1
+            let polishPrompt = """
+            APP STÜDYO GÖRSEL CİLA TURU \(polishCycle)/\(RuntimeVisionQAService.maxVisualPolishCycles):
+            \(qaReport.summary)
+            Telemetri Hataları: \(qaReport.telemetryErrors.isEmpty ? "Yok" : qaReport.telemetryErrors.joined(separator: "; "))
+            Vision Eleştirisi:
+            \(qaReport.visionFeedback.prefix(2000))
+
+            Düzen, kontrast, boşluk veya runtime hatasını gider.
+            """
+            if let polishOut = await executeTurn(agentId: coderId, prompt: polishPrompt, zone: .desk) {
+                lastPipelineOutputs.append((coderName, "4. Görsel Cila #\(polishCycle)", "", polishOut))
+            }
+        }
+        if Task.isCancelled { return }
+
+        // Faz 5/5: Güvenlik Denetimi & Teslimat Özeti
+        let usageSnap = memoryService.usageSummary(projectId: currentProjectId)
+        if let auditor = agents.first(where: { $0.id == auditorId }) {
+            pipelineStatusText = "App Stüdyo 5/5 (Audit & Teslimat): \(auditor.name) son onayı hazırlıyor..."
+            let p5 = """
+            \(sprintNotes)
+
+            [APP STÜDYO AŞAMA 5/5 — GÜVENLİK DENETİMİ & TESLİMAT ÖZETİ]
+            1) Gizli anahtar sızıntısı / OWASP / gizlilik bildirgesi (`PrivacyInfo.xcprivacy` vb.) denetimi yap.
+            2) Son kullanıcı için net çalıştırma adımlarını ve kalan varsa riskleri özetle.
+            SQLite Maliyet Defteri: \(usageSnap.totalCalls) çağrı · %\(Int(usageSnap.freeSharePercent)) ücretsiz · $\(String(format: "%.4f", usageSnap.totalCostUSD))
+            """
+            if let out5 = await executeTurn(agentId: auditorId, prompt: p5, zone: .meetingRoom) {
+                lastPipelineOutputs.append((auditor.name, "5. Güvenlik & Teslimat Özeti", auditor.modelId, out5))
+                blackboard.write(key: "studio:delivery", value: out5, authorAgent: auditor.name)
+                if allowFileWrites {
+                    let deliveryURL = URL(fileURLWithPath: workspacePath).appendingPathComponent("DELIVERY_SUMMARY.md")
+                    let qaLine = lastQAReport?.summary ?? "-"
+                    let md = """
+                    # \(appTitle) — App Stüdyo Teslimat Özeti
+
+                    - **Hedef Platform:** \(refreshedPlan.platform.displayLabel)
+                    - **Build Kapısı:** \(lastBuildVerification?.summary ?? "-")
+                    - **Runtime Vision QA:** \(qaLine)
+                    - **SQLite Kullanım Özeti:** \(usageSnap.totalCalls) çağrı (%\(Int(usageSnap.freeSharePercent)) ücretsiz · $\(String(format: "%.4f", usageSnap.totalCostUSD)))
+
+                    ## Denetim & Çalıştırma Notları
+                    \(out5)
+                    """
+                    try? md.write(to: deliveryURL, atomically: true, encoding: .utf8)
+                }
+            }
+        }
     }
 }

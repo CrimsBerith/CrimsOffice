@@ -31,8 +31,55 @@ private struct SkipCodableValue: Decodable {}
 
 // MARK: - API Providers (Kilo, EVREN, OpenRouter, Groq, NVIDIA NIM, Custom)
 
+struct ProviderQuotaProfile: Sendable, Hashable {
+    let requestsPerMinute: Int?
+    let requestsPerDay: Int?
+    let tokensPerMinute: Int?
+    let recommendedMaxConcurrency: Int
+    let quotaBadge: String
+    let isCardlessFreeTier: Bool
+    let verificationNote: String
+    let allowsTrainingOnFreeTier: Bool
+}
+
+struct ProviderQuotaUsage: Sendable, Hashable {
+    var recentRequestTimestamps: [Date] = []
+    var rateLimitHits: Int = 0
+    var lastRateLimitAt: Date? = nil
+    var serverRemainingRequestsMinute: Int? = nil
+    var serverRemainingRequestsDay: Int? = nil
+    var serverUpdatedAt: Date? = nil
+
+    mutating func prune(now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-86_400)
+        recentRequestTimestamps.removeAll { $0 < cutoff }
+        if let sAt = serverUpdatedAt, now.timeIntervalSince(sAt) > 3600 {
+            serverRemainingRequestsMinute = nil
+            serverRemainingRequestsDay = nil
+        }
+    }
+
+    func requestsLastMinute(now: Date = Date()) -> Int {
+        let cutoff = now.addingTimeInterval(-60)
+        return recentRequestTimestamps.reduce(0) { $0 + ($1 >= cutoff ? 1 : 0) }
+    }
+
+    func requestsLastHour(now: Date = Date()) -> Int {
+        let cutoff = now.addingTimeInterval(-3600)
+        return recentRequestTimestamps.reduce(0) { $0 + ($1 >= cutoff ? 1 : 0) }
+    }
+
+    func requestsToday(now: Date = Date()) -> Int {
+        let cutoff = now.addingTimeInterval(-86_400)
+        return recentRequestTimestamps.reduce(0) { $0 + ($1 >= cutoff ? 1 : 0) }
+    }
+}
+
 enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case antigravityCLI, claude, openai, gemini, kilo, evren, openRouter, groq, nvidia, custom
+    case antigravityCLI, claude, openai, gemini, kilo, evren, openRouter, groq, nvidia
+    case opencodeZen, routeway, pollinations, ovhcloud
+    case mistral, cloudflare, zai, cohere, sambanova, cerebras, huggingface
+    case custom
     var id: String { rawValue }
 
     init(from decoder: Decoder) throws {
@@ -40,17 +87,34 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
         self = ProviderKind(rawValue: raw) ?? .custom
     }
 
+    /// Forever-free AI API platforms & free-model routers requiring zero credit card verification.
+    static let cardlessFreeKinds: [ProviderKind] = [
+        .gemini, .groq, .openRouter, .kilo, .opencodeZen, .routeway, .pollinations, .ovhcloud,
+        .nvidia, .mistral, .cloudflare, .zai, .cohere, .sambanova, .cerebras, .huggingface
+    ]
+
     var displayName: String {
         switch self {
         case .antigravityCLI: return "Antigravity CLI (Gemini 4 Hydrogen)"
         case .claude: return "Claude (Anthropic)"
         case .openai: return "ChatGPT (OpenAI)"
-        case .gemini: return "Gemini (Google)"
+        case .gemini: return "Google AI Studio (Gemini)"
         case .kilo: return "Kilo Gateway"
         case .evren: return "EVREN (SAYZEK)"
         case .openRouter: return "OpenRouter"
-        case .groq: return "Groq"
+        case .opencodeZen: return "OpenCode Zen"
+        case .routeway: return "Routeway"
+        case .pollinations: return "Pollinations AI"
+        case .ovhcloud: return "OVHcloud AI Endpoints"
+        case .groq: return "Groq Cloud"
         case .nvidia: return "NVIDIA NIM"
+        case .mistral: return "Mistral (La Plateforme)"
+        case .cloudflare: return "Cloudflare Workers AI"
+        case .zai: return "Z.ai (Zhipu AI)"
+        case .cohere: return "Cohere"
+        case .sambanova: return "SambaNova Cloud"
+        case .cerebras: return "Cerebras Inference"
+        case .huggingface: return "Hugging Face Inference"
         case .custom: return "Özel API (OpenAI Uyumlu)"
         }
     }
@@ -64,8 +128,19 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kilo: return "bolt.horizontal.circle.fill"
         case .evren: return "square.stack.3d.up.fill"
         case .openRouter: return "point.3.connected.trianglepath.dotted"
+        case .opencodeZen: return "terminal.fill"
+        case .routeway: return "arrow.triangle.branch"
+        case .pollinations: return "sparkles.tv.fill"
+        case .ovhcloud: return "cloud.fill"
         case .groq: return "hare.fill"
         case .nvidia: return "cpu.fill"
+        case .mistral: return "wind"
+        case .cloudflare: return "cloud.bolt.fill"
+        case .zai: return "bolt.shield.fill"
+        case .cohere: return "text.badge.checkmark"
+        case .sambanova: return "waveform.circle.fill"
+        case .cerebras: return "flame.fill"
+        case .huggingface: return "hands.sparkles.fill"
         case .custom: return "server.rack"
         }
     }
@@ -79,9 +154,63 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kilo: return "#60A5FA"
         case .evren: return "#38BDF8"
         case .openRouter: return "#818CF8"
-        case .groq: return "#94A3B8"
-        case .nvidia: return "#2DD4BF"
+        case .opencodeZen: return "#14B8A6"
+        case .routeway: return "#A855F7"
+        case .pollinations: return "#84CC16"
+        case .ovhcloud: return "#0EA5E9"
+        case .groq: return "#F97316"
+        case .nvidia: return "#22C55E"
+        case .mistral: return "#F59E0B"
+        case .cloudflare: return "#FB923C"
+        case .zai: return "#06B6D4"
+        case .cohere: return "#10B981"
+        case .sambanova: return "#EC4899"
+        case .cerebras: return "#EF4444"
+        case .huggingface: return "#EAB308"
         case .custom: return "#64748B"
+        }
+    }
+
+    var quotaProfile: ProviderQuotaProfile {
+        switch self {
+        case .gemini:
+            return ProviderQuotaProfile(requestsPerMinute: 15, requestsPerDay: 1500, tokensPerMinute: 1_000_000, recommendedMaxConcurrency: 5, quotaBadge: "15/dk · 1M tok/dk · Yüksek gün", isCardlessFreeTier: true, verificationNote: "Kart yok (Google hesabı)", allowsTrainingOnFreeTier: true)
+        case .groq:
+            return ProviderQuotaProfile(requestsPerMinute: 30, requestsPerDay: 1400, tokensPerMinute: 14_400, recommendedMaxConcurrency: 8, quotaBadge: "30/dk · 1K-14.4K/gün · Ultra hızlı", isCardlessFreeTier: true, verificationNote: "Kart & SMS yok", allowsTrainingOnFreeTier: false)
+        case .openRouter:
+            return ProviderQuotaProfile(requestsPerMinute: 20, requestsPerDay: 50, tokensPerMinute: nil, recommendedMaxConcurrency: 4, quotaBadge: "20/dk · 50/gün (:free)", isCardlessFreeTier: true, verificationNote: "Kart yok ($10 bakiye 1000/gün)", allowsTrainingOnFreeTier: true)
+        case .kilo:
+            return ProviderQuotaProfile(requestsPerMinute: 30, requestsPerDay: 4800, tokensPerMinute: nil, recommendedMaxConcurrency: 8, quotaBadge: "200/saat ücretsiz katman", isCardlessFreeTier: true, verificationNote: "Kart yok", allowsTrainingOnFreeTier: false)
+        case .opencodeZen:
+            return ProviderQuotaProfile(requestsPerMinute: 20, requestsPerDay: 200, tokensPerMinute: nil, recommendedMaxConcurrency: 4, quotaBadge: "-free modeller & big-pickle", isCardlessFreeTier: true, verificationNote: "Kart yok (Zen anahtar / public)", allowsTrainingOnFreeTier: false)
+        case .routeway:
+            return ProviderQuotaProfile(requestsPerMinute: 20, requestsPerDay: 200, tokensPerMinute: nil, recommendedMaxConcurrency: 4, quotaBadge: "200/gün ücretsiz (:free modeller)", isCardlessFreeTier: true, verificationNote: "Kart yok (routeway.ai ücretsiz)", allowsTrainingOnFreeTier: true)
+        case .pollinations:
+            return ProviderQuotaProfile(requestsPerMinute: 15, requestsPerDay: nil, tokensPerMinute: nil, recommendedMaxConcurrency: 4, quotaBadge: "Anahtarsız ücretsiz + Quest Pollen", isCardlessFreeTier: true, verificationNote: "Kart yok (Anahtarsız veya sk_/pk_)", allowsTrainingOnFreeTier: true)
+        case .ovhcloud:
+            return ProviderQuotaProfile(requestsPerMinute: 12, requestsPerDay: nil, tokensPerMinute: nil, recommendedMaxConcurrency: 4, quotaBadge: "Anahtarsız sınırlı ücretsiz + Token", isCardlessFreeTier: true, verificationNote: "Kart yok (Anonim veya ücretsiz token)", allowsTrainingOnFreeTier: false)
+        case .nvidia:
+            return ProviderQuotaProfile(requestsPerMinute: 40, requestsPerDay: nil, tokensPerMinute: nil, recommendedMaxConcurrency: 12, quotaBadge: "40/dk · Günlük sınır yok", isCardlessFreeTier: true, verificationNote: "Kart yok · SMS olabilir", allowsTrainingOnFreeTier: false)
+        case .mistral:
+            return ProviderQuotaProfile(requestsPerMinute: 30, requestsPerDay: 1200, tokensPerMinute: 500_000, recommendedMaxConcurrency: 3, quotaBadge: "Experiment · Yüksek aylık token", isCardlessFreeTier: true, verificationNote: "Kart yok · SMS & veri onayı", allowsTrainingOnFreeTier: true)
+        case .cloudflare:
+            return ProviderQuotaProfile(requestsPerMinute: 40, requestsPerDay: 300, tokensPerMinute: nil, recommendedMaxConcurrency: 6, quotaBadge: "10.000 Neuron/gün", isCardlessFreeTier: true, verificationNote: "Kart yok · Account ID gerekir", allowsTrainingOnFreeTier: false)
+        case .zai:
+            return ProviderQuotaProfile(requestsPerMinute: 15, requestsPerDay: 1000, tokensPerMinute: nil, recommendedMaxConcurrency: 1, quotaBadge: "1 eşzamanlı istek · 200K bağlam", isCardlessFreeTier: true, verificationNote: "Kart yok", allowsTrainingOnFreeTier: false)
+        case .cohere:
+            return ProviderQuotaProfile(requestsPerMinute: 20, requestsPerDay: 33, tokensPerMinute: nil, recommendedMaxConcurrency: 2, quotaBadge: "20/dk · 1.000/ay (Ticari dışı)", isCardlessFreeTier: true, verificationNote: "Kart yok · Ticari dışı", allowsTrainingOnFreeTier: true)
+        case .sambanova:
+            return ProviderQuotaProfile(requestsPerMinute: 20, requestsPerDay: 500, tokensPerMinute: nil, recommendedMaxConcurrency: 6, quotaBadge: "Sürekli ücretsiz · Dakika/gün limiti", isCardlessFreeTier: true, verificationNote: "Kart & SMS yok", allowsTrainingOnFreeTier: false)
+        case .cerebras:
+            return ProviderQuotaProfile(requestsPerMinute: 30, requestsPerDay: 1000, tokensPerMinute: 1_000_000, recommendedMaxConcurrency: 10, quotaBadge: "30/dk · 1M tok/gün · Aşırı hızlı", isCardlessFreeTier: true, verificationNote: "Kart & SMS yok", allowsTrainingOnFreeTier: false)
+        case .huggingface:
+            return ProviderQuotaProfile(requestsPerMinute: 15, requestsPerDay: 400, tokensPerMinute: nil, recommendedMaxConcurrency: 4, quotaBadge: "Saatlik kota · <10GB açık model", isCardlessFreeTier: true, verificationNote: "Kart yok (Büyük modelde sıra)", allowsTrainingOnFreeTier: false)
+        case .evren:
+            return ProviderQuotaProfile(requestsPerMinute: nil, requestsPerDay: nil, tokensPerMinute: nil, recommendedMaxConcurrency: 3, quotaBadge: "Maks 4 eşzamanlı · Token kotası", isCardlessFreeTier: false, verificationNote: "SAYZEK anahtarı & şart onayı", allowsTrainingOnFreeTier: false)
+        case .antigravityCLI:
+            return ProviderQuotaProfile(requestsPerMinute: nil, requestsPerDay: nil, tokensPerMinute: nil, recommendedMaxConcurrency: 3, quotaBadge: "Yerel agy CLI · Oturum kotası", isCardlessFreeTier: false, verificationNote: "Yerel kurulu agy", allowsTrainingOnFreeTier: false)
+        case .claude, .openai, .custom:
+            return ProviderQuotaProfile(requestsPerMinute: nil, requestsPerDay: nil, tokensPerMinute: nil, recommendedMaxConcurrency: 12, quotaBadge: "Ücretli / Özel Kota", isCardlessFreeTier: false, verificationNote: "API anahtarı", allowsTrainingOnFreeTier: false)
         }
     }
 }
@@ -215,7 +344,7 @@ struct ProviderCapabilities: Codable, Hashable, Sendable {
                 supportsExplicitCacheControl: false,
                 supportsImplicitCaching: true,
                 supportsNativeTools: true,
-                supportsParallelToolCalls: true,
+                supportsParallelToolCalls: false,
                 supportsReasoningParam: true,
                 supportsServerWebSearch: false,
                 supportsURLContext: false,
@@ -236,7 +365,59 @@ struct ProviderCapabilities: Codable, Hashable, Sendable {
                 supportsNativePDF: false,
                 supportsZDR: false
             )
-        case .groq, .nvidia, .custom, .claude, .openai, .gemini:
+        case .opencodeZen, .routeway:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: true,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: true,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .pollinations, .ovhcloud:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: false,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: false,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .mistral, .cloudflare:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: false,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: true,
+                supportsReasoningParam: false,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .zai:
+            return ProviderCapabilities(
+                supportsExplicitCacheControl: false,
+                supportsImplicitCaching: false,
+                supportsNativeTools: true,
+                supportsParallelToolCalls: false,
+                supportsReasoningParam: false,
+                supportsServerWebSearch: false,
+                supportsURLContext: false,
+                supportsVision: true,
+                supportsNativePDF: false,
+                supportsZDR: false
+            )
+        case .groq, .nvidia, .cohere, .sambanova, .cerebras, .huggingface, .custom, .claude, .openai, .gemini:
             return ProviderCapabilities(
                 supportsExplicitCacheControl: false,
                 supportsImplicitCaching: false,
@@ -279,10 +460,10 @@ struct OpaqueReasoningState: Codable, Hashable, Sendable {
 }
 
 struct BudgetPolicy: Codable, Hashable, Sendable {
-    var maxTaskUSD: Double = 0.50
-    var maxDailyUSD: Double = 5.00
-    var maxTokensPerTask: Int = 180_000
-    var maxTurnsPerTask: Int = 25
+    var maxTaskUSD: Double = 0.0
+    var maxDailyUSD: Double = 0.0
+    var maxTokensPerTask: Int = 0
+    var maxTurnsPerTask: Int = 0
     var enableZDR: Bool = false
 
     enum CodingKeys: String, CodingKey {
@@ -290,10 +471,10 @@ struct BudgetPolicy: Codable, Hashable, Sendable {
     }
 
     init(
-        maxTaskUSD: Double = 0.50,
-        maxDailyUSD: Double = 5.00,
-        maxTokensPerTask: Int = 180_000,
-        maxTurnsPerTask: Int = 25,
+        maxTaskUSD: Double = 0.0,
+        maxDailyUSD: Double = 0.0,
+        maxTokensPerTask: Int = 0,
+        maxTurnsPerTask: Int = 0,
         enableZDR: Bool = false
     ) {
         self.maxTaskUSD = maxTaskUSD
@@ -305,10 +486,10 @@ struct BudgetPolicy: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.maxTaskUSD = max(0.01, (try? c.decodeIfPresent(Double.self, forKey: .maxTaskUSD)) ?? 0.50)
-        self.maxDailyUSD = max(0.05, (try? c.decodeIfPresent(Double.self, forKey: .maxDailyUSD)) ?? 5.00)
-        self.maxTokensPerTask = max(2_000, (try? c.decodeIfPresent(Int.self, forKey: .maxTokensPerTask)) ?? 180_000)
-        self.maxTurnsPerTask = max(1, (try? c.decodeIfPresent(Int.self, forKey: .maxTurnsPerTask)) ?? 25)
+        self.maxTaskUSD = max(0.0, (try? c.decodeIfPresent(Double.self, forKey: .maxTaskUSD)) ?? 0.0)
+        self.maxDailyUSD = max(0.0, (try? c.decodeIfPresent(Double.self, forKey: .maxDailyUSD)) ?? 0.0)
+        self.maxTokensPerTask = max(0, (try? c.decodeIfPresent(Int.self, forKey: .maxTokensPerTask)) ?? 0)
+        self.maxTurnsPerTask = max(0, (try? c.decodeIfPresent(Int.self, forKey: .maxTurnsPerTask)) ?? 0)
         self.enableZDR = (try? c.decodeIfPresent(Bool.self, forKey: .enableZDR)) ?? false
     }
 }
@@ -322,7 +503,7 @@ enum AuthHeaderStyle: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bearer: return "Authorization: Bearer"
         case .xApiKey: return "X-API-Key"
         case .bearerAndXApiKey: return "Bearer + X-API-Key (EVREN)"
-        case .none: return "Anahtarsız (Yerel)"
+        case .none: return "Anahtarsız (Public / Yerel)"
         }
     }
 }
@@ -390,7 +571,11 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
             return Self.resolveAntigravityCLIPath(hint: normalizedBaseURL) != nil
         }
         let cleaned = normalizedBaseURL
+        let lowCleaned = cleaned.lowercased()
         guard !cleaned.isEmpty,
+              !lowCleaned.contains("{account_id}"),
+              !cleaned.contains("{"),
+              !cleaned.contains("}"),
               let url = URL(string: cleaned),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -501,12 +686,12 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
             )
         case .gemini:
             return APIProviderConfig(
-                name: "Gemini (Google AI)",
+                name: "Google AI Studio (Gemini)",
                 kind: .gemini,
                 baseURL: "https://generativelanguage.googleapis.com/v1beta",
                 apiKey: apiKey,
                 authStyle: .xApiKey,
-                models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+                models: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemma-3-27b-it"],
                 defaultModel: "gemini-2.5-flash"
             )
         case .openRouter:
@@ -516,8 +701,21 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 baseURL: "https://openrouter.ai/api/v1",
                 apiKey: apiKey,
                 authStyle: .bearer,
-                models: ["anthropic/claude-sonnet-4.6", "google/gemini-2.5-flash", "deepseek/deepseek-r1:free"],
-                defaultModel: "anthropic/claude-sonnet-4.6"
+                models: [
+                    "openrouter/free",
+                    "google/gemma-4-31b-it:free",
+                    "google/gemma-4-26b-a4b-it:free",
+                    "nvidia/nemotron-3-ultra-550b-a55b:free",
+                    "nvidia/nemotron-3.5-super-vl:free",
+                    "nvidia/nemotron-3.5-lightning:free",
+                    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                    "baidu/ernie-5.5-flash-preview:free",
+                    "recursive/flint-v1.1:free",
+                    "scaledown/toolcall:free",
+                    "liquid/lfm-3-1.7b:free",
+                    "particle-ai/particle-1:free"
+                ],
+                defaultModel: "openrouter/free"
             )
         case .kilo:
             return APIProviderConfig(
@@ -526,8 +724,82 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 baseURL: "https://api.kilo.ai/api/gateway",
                 apiKey: apiKey,
                 authStyle: .bearer,
-                models: ["kilo-auto/free"],
+                models: [
+                    "kilo-auto/free",
+                    "nvidia/nemotron-3.5-super-vl:free",
+                    "nvidia/nemotron-3-ultra-550b-a55b:free",
+                    "nvidia/nemotron-3.5-lightning:free",
+                    "baidu/ernie-5.5-flash-preview:free",
+                    "recursive/flint-v1.1:free",
+                    "scaledown/toolcall:free",
+                    "openrouter/free"
+                ],
                 defaultModel: "kilo-auto/free"
+            )
+        case .opencodeZen:
+            return APIProviderConfig(
+                name: "OpenCode Zen",
+                kind: .opencodeZen,
+                baseURL: "https://opencode.ai/zen/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: [
+                    "deepseek-v4.1-flash-free",
+                    "mimo-v2.6-flash-free",
+                    "big-pickle",
+                    "nemotron-3.5-lightning-free",
+                    "nemotron-3.5-super-vl-free",
+                    "flint-40b-free",
+                    "hy4-flash-free"
+                ],
+                defaultModel: "deepseek-v4.1-flash-free"
+            )
+        case .routeway:
+            return APIProviderConfig(
+                name: "Routeway",
+                kind: .routeway,
+                baseURL: "https://api.routeway.ai/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: [
+                    "gemma-4-26b-a4b-it-chimerax:free",
+                    "gemma-4-26b-a4b-it-darksoul:free",
+                    "gemma-4-26b-a4b-it-luminous:free",
+                    "gemma-4-26b-a4b-it-moonlight:free"
+                ],
+                defaultModel: "gemma-4-26b-a4b-it-chimerax:free"
+            )
+        case .pollinations:
+            let useUnifiedGen = !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return APIProviderConfig(
+                name: "Pollinations AI",
+                kind: .pollinations,
+                baseURL: useUnifiedGen ? "https://gen.pollinations.ai/v1" : "https://text.pollinations.ai/openai",
+                apiKey: apiKey,
+                authStyle: useUnifiedGen ? .bearer : .none,
+                models: useUnifiedGen
+                    ? ["openai/gpt-5.4-nano", "google/gemma-4-31b-it:turbo", "tencent/hy4-flash", "openai-fast"]
+                    : ["openai-fast"],
+                defaultModel: useUnifiedGen ? "openai/gpt-5.4-nano" : "openai-fast"
+            )
+        case .ovhcloud:
+            return APIProviderConfig(
+                name: "OVHcloud AI Endpoints",
+                kind: .ovhcloud,
+                baseURL: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+                apiKey: apiKey,
+                authStyle: .none,
+                models: [
+                    "Mistral-Small-3.2-24B-Instruct-2506",
+                    "DeepSeek-V4.1-Flash-1017",
+                    "Qwen3.6-27B",
+                    "qwen3.6-35b-a3b",
+                    "gpt-oss-120b",
+                    "Meta-Llama-3_3-70B-Instruct",
+                    "Qwen2.5-VL-72B-Instruct",
+                    "qwen3-vl-30b-a3b"
+                ],
+                defaultModel: "Mistral-Small-3.2-24B-Instruct-2506"
             )
         case .evren:
             return APIProviderConfig(
@@ -546,7 +818,7 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 baseURL: "https://api.groq.com/openai/v1",
                 apiKey: apiKey,
                 authStyle: .bearer,
-                models: ["llama-3.3-70b-versatile"],
+                models: ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "openai/gpt-oss-120b", "llama-3.1-8b-instant"],
                 defaultModel: "llama-3.3-70b-versatile"
             )
         case .nvidia:
@@ -556,8 +828,90 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 baseURL: "https://integrate.api.nvidia.com/v1",
                 apiKey: apiKey,
                 authStyle: .bearer,
-                models: ["deepseek-ai/deepseek-v3.2"],
+                models: [
+                    "deepseek-ai/deepseek-v3.2",
+                    "qwen/qwen3-coder-480b-a35b-instruct",
+                    "deepseek-ai/deepseek-r1",
+                    "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                    "meta/llama-3.3-70b-instruct"
+                ],
                 defaultModel: "deepseek-ai/deepseek-v3.2"
+            )
+        case .mistral:
+            return APIProviderConfig(
+                name: "Mistral (La Plateforme)",
+                kind: .mistral,
+                baseURL: "https://api.mistral.ai/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["mistral-small-latest", "codestral-latest", "devstral-small-latest", "mistral-large-latest", "pixtral-large-latest"],
+                defaultModel: "mistral-small-latest"
+            )
+        case .cloudflare:
+            return APIProviderConfig(
+                name: "Cloudflare Workers AI",
+                kind: .cloudflare,
+                baseURL: "https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: [
+                    "@cf/qwen/qwen2.5-coder-32b-instruct",
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+                    "@cf/mistralai/mistral-small-3.1-24b-instruct",
+                    "@cf/meta/llama-3.1-8b-instruct-fast"
+                ],
+                defaultModel: "@cf/qwen/qwen2.5-coder-32b-instruct"
+            )
+        case .zai:
+            return APIProviderConfig(
+                name: "Z.ai (Zhipu AI)",
+                kind: .zai,
+                baseURL: "https://api.z.ai/api/paas/v4",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["glm-4.7-flash", "glm-4.6v-flash", "glm-4.5-flash"],
+                defaultModel: "glm-4.7-flash"
+            )
+        case .cohere:
+            return APIProviderConfig(
+                name: "Cohere",
+                kind: .cohere,
+                baseURL: "https://api.cohere.ai/compatibility/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["command-a-03-2025", "command-r-plus-08-2024", "command-r7b-12-2024", "c4ai-aya-expanse-32b"],
+                defaultModel: "command-a-03-2025"
+            )
+        case .sambanova:
+            return APIProviderConfig(
+                name: "SambaNova Cloud",
+                kind: .sambanova,
+                baseURL: "https://api.sambanova.ai/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["DeepSeek-V3-0324", "DeepSeek-R1-0528", "Meta-Llama-3.3-70B-Instruct", "Qwen3-32B"],
+                defaultModel: "DeepSeek-V3-0324"
+            )
+        case .cerebras:
+            return APIProviderConfig(
+                name: "Cerebras Inference",
+                kind: .cerebras,
+                baseURL: "https://api.cerebras.ai/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["qwen-3-32b", "llama-3.3-70b", "gpt-oss-120b", "llama3.1-8b"],
+                defaultModel: "qwen-3-32b"
+            )
+        case .huggingface:
+            return APIProviderConfig(
+                name: "Hugging Face Inference",
+                kind: .huggingface,
+                baseURL: "https://router.huggingface.co/v1",
+                apiKey: apiKey,
+                authStyle: .bearer,
+                models: ["Qwen/Qwen2.5-Coder-32B-Instruct", "Qwen/Qwen3-32B", "meta-llama/Llama-3.3-70B-Instruct", "deepseek-ai/DeepSeek-R1"],
+                defaultModel: "Qwen/Qwen2.5-Coder-32B-Instruct"
             )
         case .antigravityCLI:
             return APIProviderConfig(
@@ -566,8 +920,8 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 baseURL: resolveAntigravityCLIPath() ?? "~/.local/bin/agy",
                 apiKey: "",
                 authStyle: .none,
-                models: ["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "claude-sonnet-4-6"],
-                defaultModel: "gemini-4-hydrogen-xhigh"
+                models: ["gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-3.8-flash-high", "claude-sonnet-4-6"],
+                defaultModel: "gemini-4-hydrogen-medium"
             )
         case .custom:
             return APIProviderConfig(
@@ -612,7 +966,7 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                     "claude-opus-4-6-thinking",
                     "gpt-oss-120b-medium"
                 ],
-                defaultModel: "gemini-4-hydrogen-xhigh",
+                defaultModel: "gemini-4-hydrogen-medium",
                 isEnabled: true,
                 fallbackProviderId: evrenId
             ),
@@ -641,21 +995,16 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 authStyle: .bearer,
                 models: [
                     "kilo-auto/free",
-                    "google/gemma-4-31b-it:free",
-                    "google/gemma-4-26b-a4b-it:free",
-                    "inclusionai/ling-3.2-flash:free",
-                    "baidu/ernie-5.5-flash-preview:free",
                     "nvidia/nemotron-3.5-super-vl:free",
                     "nvidia/nemotron-3.5-lightning:free",
                     "nvidia/nemotron-3-ultra-550b-a55b:free",
                     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                    "baidu/ernie-5.5-flash-preview:free",
                     "liquid/lfm-3-1.7b:free",
                     "particle-ai/particle-1:free",
-                    "recursive/flint-v1.0:free",
-                    "dots-studio/dots-3-note-preview:free",
+                    "recursive/flint-v1.1:free",
+                    "scaledown/toolcall:free",
                     "openrouter/free",
-                    "reflection/beam-free",
-                    "stealth/glyph-cluster",
                     "kilo/auto",
                     "anthropic/claude-opus-5.5",
                     "anthropic/claude-sonnet-5.5",
@@ -681,15 +1030,11 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                     "nvidia/nemotron-3.5-lightning:free",
                     "nvidia/nemotron-3.5-super-vl:free",
                     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-                    "inclusionai/ling-3.2-flash:free",
                     "baidu/ernie-5.5-flash-preview:free",
                     "liquid/lfm-3-1.7b:free",
                     "particle-ai/particle-1:free",
-                    "recursive/flint-v1.0:free",
-                    "dots-studio/dots-3-note-preview:free",
-                    "meta-llama/llama-3.3-70b-instruct:free",
-                    "deepseek/deepseek-r1:free",
-                    "qwen/qwen-2.5-coder-32b-instruct:free",
+                    "recursive/flint-v1.1:free",
+                    "scaledown/toolcall:free",
                     "openrouter/auto"
                 ],
                 defaultModel: "openrouter/free",
@@ -703,6 +1048,8 @@ struct APIProviderConfig: Identifiable, Codable, Hashable, Sendable {
                 authStyle: .bearer,
                 models: [
                     "llama-3.3-70b-versatile",
+                    "qwen/qwen3-32b",
+                    "openai/gpt-oss-120b",
                     "llama-3.1-8b-instant",
                     "mixtral-8x7b-32768",
                     "gemma2-9b-it",
@@ -1627,6 +1974,38 @@ struct AgentRoleTemplate: Identifiable, Codable, Hashable, Sendable {
                 accentHex: "#60A5FA",
                 prompt: "Sen derinlemesine hata ayıklama (debugging), log analizi, stack trace çözümü ve performans optimizasyonu uzmanısın. Karmaşık bug'ları adım adım izler ve kök sebebi çözersin.",
                 defaultModelKeyword: "qwen"
+            ),
+            AgentRoleTemplate(
+                name: "Oyun Tasarımcısı",
+                title: "Hit Oyun Stratejisti, Game Feel & UX Tasarımcısı",
+                emoji: "🎮",
+                accentHex: "#F59E0B",
+                prompt: "Sen mobil oyun hit tasarımı uzmanısın. 3 saniyelik anlık tatmin (Game Feel & Juice), sürükleyici core loop, 'Show, Don't Tell' FTUE onboarding, deneme dağılımına dayalı zorluk eğrisi ve Apple ASO optimizasyonu tasarlarsın.",
+                defaultModelKeyword: "glm"
+            ),
+            AgentRoleTemplate(
+                name: "Oyun Motoru Uzmanı",
+                title: "iOS SpriteKit, RealityKit & Metal 120Hz Geliştiricisi",
+                emoji: "🕹️",
+                accentHex: "#EC4899",
+                prompt: "Sen native iOS oyun mühendisisin. 2D oyunlarda SpriteKit (SKScene + SpriteView HUD), 3D/ECS oyunlarda RealityKit + Metal 3 kullanırsın. Sabit delta-time (dt clamp), ProMotion 120fps, SKTextureAtlas batching, CoreHaptics, AVAudioEngine ses havuzu ve termal korumalı akıcı oyun kodu yazarsın.",
+                defaultModelKeyword: "deepseek"
+            ),
+            AgentRoleTemplate(
+                name: "Ekonomi & Monetizasyon",
+                title: "Retention, StoreKit 2, GameKit & LiveOps Uzmanı",
+                emoji: "💎",
+                accentHex: "#10B981",
+                prompt: "Sen iOS mobil oyun ekonomisi ve büyüme uzmanısın. Hybrid-casual IAA+IAP dengesi, faucet/sink kaynak dengesi, D1/D7/D30 retention döngüleri, StoreKit 2 (Transaction.updates + JWS doğrulama), GameKit ve App Store Review 2.1/2.3.14 uyumunu sağlarsın.",
+                defaultModelKeyword: "qwen"
+            ),
+            AgentRoleTemplate(
+                name: "Unity C# Uzmanı",
+                title: "Unity URP, Sıfır-GC C# & iOS Export Geliştiricisi",
+                emoji: "⬡",
+                accentHex: "#34D399",
+                prompt: "Sen Unity mobil iOS oyun mühendisisin. URP (SRP Batcher, ASTC), sıfır GC allocation Update() (Camera.main cache, RaycastNonAlloc, ObjectPool<T>, StringToHash), FixedUpdate fizik ayrımı, Addressables bellek yönetimi, IL2CPP link.xml, PBXProject StoreKit/GameKit post-process ve EditMode NUnit testleri üretirsin.",
+                defaultModelKeyword: "deepseek"
             )
         ]
     }
@@ -1745,7 +2124,7 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
     static func defaultAgents(antigravityId: UUID?, evrenId: UUID) -> [OfficeAgent] {
         let hasAgy = antigravityId != nil && APIProviderConfig.resolveAntigravityCLIPath() != nil
         let targetProvId = hasAgy ? (antigravityId ?? evrenId) : evrenId
-        let targetModel = hasAgy ? "gemini-4-hydrogen-xhigh" : "deepseek-v4.1-flash"
+        let targetModel = hasAgy ? "gemini-4-hydrogen-medium" : "deepseek-v4.1-flash"
         return [
             OfficeAgent(
                 name: "Atlas",
@@ -1767,15 +2146,16 @@ struct OfficeAgent: Identifiable, Codable, Hashable, Sendable {
                 2. AJAN KAYNAKLARI (AR / HR) & GÖREV DAĞITIMI:
                    - Ekip boşsa veya eksik uzmanlık (Swift geliştirici, QA denetçisi, araştırmacı, UI/UX vb.) varsa DERHAL `<tool name="hire_agent">AjanAdı|||Ünvan|||Emoji|||auto|||ÖzelSistemPromptu|||0.25</tool>` ile işe al (`auto` yazdığında AR Yönlendiricisi role, yoğunluğa ve sağlığa göre en uygun boşta modeli otomatik seçer).
                    - İşe alınan veya mevcut uzmanlara `<tool name="assign_task">AjanAdı|||GörevBaşlığı_veya_No|||detaylı_görev</tool>` veya `<tool name="delegate">AjanAdı|||görev_metni</tool>` ile paralel/sıralı görev ver.
-                3. TERMINAL, DOSYA & KENDİNİ ONARMA:
+                3. TERMINAL, DOSYA & KENDİNİ ONARMA (ASLA SİLME KURALI):
                    - Mac terminalini (`<tool name="shell">komut</tool>`) ve dosya araçlarını (`list_dir`, `read_file`, `patch_file`, `write_file`) doğrudan kullanarak kodu incele, yamala, derle (`swift build`) ve test et (`swift test`).
+                   - ÇOK ÖNEMLİ: Kullanıcı "uygulamayı geliştir", "iyileştir" veya "özellik ekle" dediğinde ASLA mevcut dosyaları/özellikleri silme (`rm`, `git clean`, `git reset`, boş `write_file`, sıfırdan `scaffold_app_project`); daima `read_file` + cerrahi `patch_file` ile eklemeli geliştir.
                    - Bir komut veya model adayı hata verirse asla pes edip durma; alternatif terminal komutu dene, başka bir uzmana devret veya sistem devralmasını kullanarak hedefin tamamını bitir.
                 """,
                 temperature: 0.25,
                 deskPosition: Point2D(x: 0.50, y: 0.16),
                 currentPosition: Point2D(x: 0.50, y: 0.16),
                 statusBubble: "Ofis lideri hazır · AR & Mimari aktif",
-                fallbackModelIds: ["gemini-4-hydrogen-high", "google/gemini-4-hydrogen", "deepseek-v4.1-flash"]
+                fallbackModelIds: ["deepseek-v4.1-flash", "gemini-3.8-flash-high", "gemini-4-hydrogen-high", "glm-5.3"]
             )
         ]
     }
@@ -1843,6 +2223,7 @@ enum PipelineMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case swarms = "Swarms Orkestrasyonu (Çoklu Topoloji)"
     case debate = "Canlı Tartışma (Çok Turlu)"
     case projectSprint = "Otonom Proje Sprinti (Kod + Build + Audit)"
+    case appStudioSprint = "App Stüdyo Sprinti (Plan + İkon + Build + Vision QA)"
     case sequential = "Sıralı (Bayrak Yarışı)"
     case parallel = "Paralel (Eşzamanlı)"
 
@@ -1861,6 +2242,8 @@ enum PipelineMode: String, CaseIterable, Identifiable, Codable, Sendable {
             return "Ajanlar toplantı odasında toplanır, 2-4 tur boyunca birbirinin fikirlerine doğrudan cevap verip tartışır ve ortak karara varır."
         case .projectSprint:
             return "Mimar planlar → Yazılımcı projeyi düzenler → Sistem derleme/test doğrular (hata varsa otomatik 2 kez onarır) → Denetçi onaylar → Ekip öğrendiklerini MEMORY.md'ye işler."
+        case .appStudioSprint:
+            return "UX/Mimari tasarım → Kod + paralel AppIcon/görsel üretimi → 9-platform SDK build kapısı → Canlı iOS Simülatör / 390px+1280px Web Vision QA (en fazla 2 cila turu) → Güvenlik & DELIVERY_SUMMARY.md teslimatı."
         case .sequential:
             return "Her ajan bir önceki ajanın çıktısını devralıp üzerine inşa eder."
         case .parallel:
@@ -1881,8 +2264,261 @@ struct ActivityLogEntry: Identifiable, Codable, Hashable, Sendable {
     var message: String
 }
 
+// MARK: - App Studio SQLite v5 Domain Models (Projects, Learning/Anti-Repeat, Usage Ledger, Checkpoints)
+
+enum AppPlatformKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case swiftPackage = "swift_package"
+    case iosSwiftUI = "ios_swiftui"
+    case iosGameSpriteKit = "ios_game_spritekit"
+    case iosGameRealityKit = "ios_game_realitykit"
+    case unityMobile = "unity_mobile"
+    case macosApp = "macos_swiftui"
+    case webFullstack = "web_fullstack"
+    case reactNativeExpo = "react_native_expo"
+    case flutterMobile = "flutter_mobile"
+    case androidNative = "android_native"
+    case generic = "generic"
+
+    var id: String { rawValue }
+
+    var isIOSAppOrGame: Bool {
+        self == .iosSwiftUI || self == .iosGameSpriteKit || self == .iosGameRealityKit
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "generic"
+        self = AppPlatformKind(rawValue: raw) ?? .generic
+    }
+
+    var displayLabel: String {
+        switch self {
+        case .swiftPackage: return "Swift Package / CLI"
+        case .iosSwiftUI: return "iOS SwiftUI"
+        case .iosGameSpriteKit: return "iOS Oyun (SpriteKit 2D)"
+        case .iosGameRealityKit: return "iOS Oyun (RealityKit 3D)"
+        case .unityMobile: return "Unity Mobile (C# / iOS)"
+        case .macosApp: return "macOS Uygulaması"
+        case .webFullstack: return "Web Fullstack (Next/Vite)"
+        case .reactNativeExpo: return "React Native (Expo)"
+        case .flutterMobile: return "Flutter Mobil"
+        case .androidNative: return "Android Native"
+        case .generic: return "Genel Proje"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .swiftPackage: return "swift"
+        case .iosSwiftUI: return "iphone"
+        case .iosGameSpriteKit: return "gamecontroller.fill"
+        case .iosGameRealityKit: return "cube.transparent.fill"
+        case .unityMobile: return "cube.fill"
+        case .macosApp: return "macwindow"
+        case .webFullstack: return "globe"
+        case .reactNativeExpo: return "iphone.and.arrow.forward"
+        case .flutterMobile: return "sparkles.rectangle.stack"
+        case .androidNative: return "cpu"
+        case .generic: return "folder.fill"
+        }
+    }
+
+    static func detect(workspacePath: String) -> AppPlatformKind {
+        let trimmed = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .generic }
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: trimmed)
+        let has: (String) -> Bool = { fm.fileExists(atPath: root.appendingPathComponent($0).path) }
+        if has("ProjectSettings/ProjectVersion.txt") {
+            return .unityMobile
+        }
+        if has("Packages/manifest.json"),
+           let manifest = try? String(contentsOf: root.appendingPathComponent("Packages/manifest.json"), encoding: .utf8),
+           manifest.lowercased().contains("com.unity.") {
+            return .unityMobile
+        }
+        if has("pubspec.yaml") { return .flutterMobile }
+        if has("project.yml") {
+            if let yml = try? String(contentsOf: root.appendingPathComponent("project.yml"), encoding: .utf8) {
+                let low = yml.lowercased()
+                if low.contains("ios") {
+                    if low.contains("realitykit") || has("Sources/Game/RealityGameView.swift") {
+                        return .iosGameRealityKit
+                    }
+                    if low.contains("spritekit") || has("Sources/Game/MainGameScene.swift") {
+                        return .iosGameSpriteKit
+                    }
+                    return .iosSwiftUI
+                }
+            }
+            return .macosApp
+        }
+        if has("Package.swift") { return .swiftPackage }
+        if has("build.gradle") || has("build.gradle.kts") { return .androidNative }
+        if has("package.json") {
+            if let pkg = try? String(contentsOf: root.appendingPathComponent("package.json"), encoding: .utf8) {
+                let low = pkg.lowercased()
+                if low.contains("\"expo\"") || low.contains("\"react-native\"") {
+                    return .reactNativeExpo
+                }
+            }
+            return .webFullstack
+        }
+        if let files = try? fm.contentsOfDirectory(atPath: trimmed),
+           files.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) {
+            return .macosApp
+        }
+        return .generic
+    }
+}
+
+struct AppProject: Identifiable, Hashable, Codable, Sendable {
+    var id: String
+    var name: String
+    var rootPath: String
+    var platformKind: AppPlatformKind
+    var createdAt: Date
+    var lastOpenedAt: Date
+
+    static func normalizedPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
+    }
+
+    static func stableId(forRootPath path: String) -> String {
+        let norm = normalizedPath(path)
+        guard !norm.isEmpty else { return "default" }
+        // Deterministic DJB2/FNV-1a 64-bit hex fingerprint (no CryptoKit import needed inside Models)
+        var h1: UInt64 = 14695981039346656037
+        var h2: UInt64 = 2166136261
+        for byte in norm.utf8 {
+            h1 ^= UInt64(byte)
+            h1 &*= 1099511628211
+            h2 ^= UInt64(byte)
+            h2 &*= 16777619
+        }
+        return String(format: "proj_%08llx%08llx", h1 & 0xffffffff, h2 & 0xffffffff)
+    }
+
+    static func makeFromPath(_ path: String) -> AppProject {
+        let norm = normalizedPath(path)
+        let name = norm.isEmpty ? "Varsayılan Proje" : URL(fileURLWithPath: norm).lastPathComponent
+        let now = Date()
+        return AppProject(
+            id: stableId(forRootPath: norm),
+            name: name.isEmpty ? "Proje" : name,
+            rootPath: norm,
+            platformKind: detectKind(norm),
+            createdAt: now,
+            lastOpenedAt: now
+        )
+    }
+
+    private static func detectKind(_ path: String) -> AppPlatformKind {
+        AppPlatformKind.detect(workspacePath: path)
+    }
+}
+
+enum LearningCategory: String, CaseIterable, Identifiable, Codable, Sendable {
+    case toolError = "tool_error"
+    case buildError = "build_error"
+    case turnFailure = "turn_failure"
+    case struggle = "struggle"
+    case qaFix = "qa_fix"
+    case retrospective = "retrospective"
+
+    var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "struggle"
+        self = LearningCategory(rawValue: raw) ?? .struggle
+    }
+
+    var badgeLabel: String {
+        switch self {
+        case .toolError: return "Araç Hatası"
+        case .buildError: return "Build Hatası"
+        case .turnFailure: return "Tur Hatası"
+        case .struggle: return "Zorlanma"
+        case .qaFix: return "QA Düzeltme"
+        case .retrospective: return "Retrospektif"
+        }
+    }
+}
+
+struct LearningEpisodeRecord: Identifiable, Hashable, Codable, Sendable {
+    let id: Int64
+    let projectId: String
+    let signatureHash: String
+    let category: LearningCategory
+    let agentRole: String
+    let triggerPattern: String
+    let failureContext: String
+    let rootCause: String
+    let avoidanceRule: String
+    let verifiedFix: String
+    let severity: Int
+    let repeatCount: Int
+    let recalledCount: Int
+    let resolved: Bool
+    let createdAt: Date
+    let lastSeenAt: Date
+}
+
+struct UsageLedgerRecord: Identifiable, Hashable, Codable, Sendable {
+    let id: Int64
+    let projectId: String
+    let agentId: String
+    let agentName: String
+    let providerKind: String
+    let modelId: String
+    let isFreeTier: Bool
+    let promptTokens: Int
+    let cachedTokens: Int
+    let completionTokens: Int
+    let estimatedCostUSD: Double
+    let latencyMs: Int
+    let createdAt: Date
+}
+
+struct UsageLedgerSummary: Sendable {
+    let totalCalls: Int
+    let freeTierCalls: Int
+    let totalPromptTokens: Int
+    let totalCachedTokens: Int
+    let totalCompletionTokens: Int
+    let totalCostUSD: Double
+    let avgLatencyMs: Int
+
+    static let empty = UsageLedgerSummary(
+        totalCalls: 0,
+        freeTierCalls: 0,
+        totalPromptTokens: 0,
+        totalCachedTokens: 0,
+        totalCompletionTokens: 0,
+        totalCostUSD: 0,
+        avgLatencyMs: 0
+    )
+
+    var freeSharePercent: Double {
+        guard totalCalls > 0 else { return 0 }
+        return Double(freeTierCalls) * 100.0 / Double(totalCalls)
+    }
+}
+
+struct EditCheckpointRecord: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let projectId: String
+    let editGroupId: String
+    let gitRef: String
+    let label: String
+    let filesJSON: String
+    let createdAt: Date
+    let rolledBack: Bool
+}
+
 struct AppConfig: Codable, Sendable {
-    var schemaVersion: Int = 4
+    var schemaVersion: Int = 7
     var providers: [APIProviderConfig]
     var agents: [OfficeAgent]
     var workspacePath: String
@@ -1916,13 +2552,14 @@ struct AppConfig: Codable, Sendable {
     var budgetPolicy: BudgetPolicy = BudgetPolicy()
     var enableZDR: Bool = false
     var evrenMaxConcurrency: Int = 4
+    var activeProjectId: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, providers, agents, workspacePath, openClawHomePath, cavemanMode, enableRTKProxy, enableLocalTools, allowFileWrites, autoVerifyBuild, customBuildCommand, autoSelfImprove, injectAgentsMD, injectOpenClawMemory, injectGraphifyReport, enabledSkillIds, enableAmbientMovement, enableSocialChatter, enableStreaming, fileEdits, roleTemplates, activePlanGoal, planTasks, connectors, browserHomeURL, allowBrowserLocalNetwork, cronJobs, telegramChatId, telegramNotifyEnabled, useIllustratedFloorBackdrop, activeSprintSession, budgetPolicy, enableZDR, evrenMaxConcurrency
+        case schemaVersion, providers, agents, workspacePath, openClawHomePath, cavemanMode, enableRTKProxy, enableLocalTools, allowFileWrites, autoVerifyBuild, customBuildCommand, autoSelfImprove, injectAgentsMD, injectOpenClawMemory, injectGraphifyReport, enabledSkillIds, enableAmbientMovement, enableSocialChatter, enableStreaming, fileEdits, roleTemplates, activePlanGoal, planTasks, connectors, browserHomeURL, allowBrowserLocalNetwork, cronJobs, telegramChatId, telegramNotifyEnabled, useIllustratedFloorBackdrop, activeSprintSession, budgetPolicy, enableZDR, evrenMaxConcurrency, activeProjectId
     }
 
     init(
-        schemaVersion: Int = 4,
+        schemaVersion: Int = 7,
         providers: [APIProviderConfig],
         agents: [OfficeAgent],
         workspacePath: String,
@@ -1955,7 +2592,8 @@ struct AppConfig: Codable, Sendable {
         activeSprintSession: AutonomousSprintSession? = nil,
         budgetPolicy: BudgetPolicy = BudgetPolicy(),
         enableZDR: Bool = false,
-        evrenMaxConcurrency: Int = 4
+        evrenMaxConcurrency: Int = 4,
+        activeProjectId: String = ""
     ) {
         self.schemaVersion = schemaVersion
         self.providers = providers
@@ -1991,6 +2629,7 @@ struct AppConfig: Codable, Sendable {
         self.budgetPolicy = budgetPolicy
         self.enableZDR = enableZDR
         self.evrenMaxConcurrency = evrenMaxConcurrency
+        self.activeProjectId = activeProjectId.isEmpty ? AppProject.stableId(forRootPath: workspacePath) : activeProjectId
     }
 
     init(from decoder: Decoder) throws {
@@ -2053,6 +2692,8 @@ struct AppConfig: Codable, Sendable {
         self.budgetPolicy = (try? c.decodeIfPresent(BudgetPolicy.self, forKey: .budgetPolicy)) ?? BudgetPolicy()
         self.enableZDR = (try? c.decodeIfPresent(Bool.self, forKey: .enableZDR)) ?? false
         self.evrenMaxConcurrency = max(1, min(8, (try? c.decodeIfPresent(Int.self, forKey: .evrenMaxConcurrency)) ?? 4))
+        let decodedProjId = (try? c.decodeIfPresent(String.self, forKey: .activeProjectId)) ?? ""
+        self.activeProjectId = decodedProjId.isEmpty ? AppProject.stableId(forRootPath: self.workspacePath) : decodedProjId
     }
 
     static func detectDefaultWorkspacePath() -> String {
@@ -2075,6 +2716,18 @@ struct AppConfig: Codable, Sendable {
         return fm.homeDirectoryForCurrentUser.path
     }
 
+    static func defaultProjectsRootDirectory() -> String {
+        let fm = FileManager.default
+        let dataBuilds = "/Volumes/DATA/Builds"
+        if fm.fileExists(atPath: "/Volumes/DATA") {
+            try? fm.createDirectory(atPath: dataBuilds, withIntermediateDirectories: true)
+            if fm.isWritableFile(atPath: dataBuilds) {
+                return dataBuilds
+            }
+        }
+        return fm.homeDirectoryForCurrentUser.appendingPathComponent("CrimsProjects", isDirectory: true).path
+    }
+
     static func makeDefault() -> AppConfig {
         let provs = APIProviderConfig.defaultProviders()
         let agyId = provs.first(where: { $0.kind == .antigravityCLI })?.id
@@ -2082,7 +2735,7 @@ struct AppConfig: Codable, Sendable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let wsPath = detectDefaultWorkspacePath()
         return AppConfig(
-            schemaVersion: 4,
+            schemaVersion: 9,
             providers: provs,
             agents: OfficeAgent.defaultAgents(antigravityId: agyId, evrenId: evrenId),
             workspacePath: wsPath,

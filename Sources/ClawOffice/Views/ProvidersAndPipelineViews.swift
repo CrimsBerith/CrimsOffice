@@ -21,7 +21,7 @@ struct ProvidersSettingsView: View {
                             Image(systemName: "wand.and.stars").foregroundStyle(.secondary).font(.title3)
                             Text("Hızlı API Bağla (Tek Tıkla Otomatik Kurulum)").font(.headline)
                         }
-                        Text("Claude (`sk-ant-...`), OpenAI (`sk-...`), Gemini (`AIza...`), EVREN (`evren_llm_...`), OpenRouter (`sk-or-...`), Kilo, Groq veya NVIDIA anahtarınızı yapıştırın — sağlayıcıyı tanır, protokolü seçer ve test eder.")
+                        Text("Claude (`sk-ant-...`), OpenAI (`sk-...`), Gemini (`AIza...`), EVREN (`evren_llm_...`), OpenRouter (`sk-or-...`), Pollinations (`sk_`/`pk_`), Groq (`gsk_...`), NVIDIA NIM (`nvapi-...`), Cerebras (`csk-...`), Hugging Face (`hf_...`) veya Kilo anahtarınızı yapıştırın — otomatik tanınır.")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             SecureField("API anahtarınızı buraya yapıştırın...", text: $magicKey)
@@ -45,6 +45,61 @@ struct ProvidersSettingsView: View {
                     .padding(16)
                     .liquidGlassCard(cornerRadius: 16)
 
+                    // Cardless Forever-Free AI Providers & Routers Catalog
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Image(systemName: "gift.fill").foregroundStyle(.green).font(.title3)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Kartsız Sürekli Ücretsiz Sağlayıcılar (\(ProviderKind.cardlessFreeKinds.count) Platform)").font(.headline)
+                                Text("Kredi kartı gerektirmeyen kalıcı ücretsiz katmanlar ve free-model yönlendiricileri: kotaya ve hıza göre 1 tıkla ekleyin.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(ProviderKind.cardlessFreeKinds) { kind in
+                                    let existing = engine.providers.first(where: { $0.kind == kind })
+                                    let prof = kind.quotaProfile
+                                    let tint = Color(hex: kind.accentHex)
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: kind.symbolName).foregroundStyle(tint).font(.caption)
+                                            Text(kind.displayName).font(.caption.bold()).lineLimit(1)
+                                        }
+                                        Text(prof.quotaBadge)
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(prof.verificationNote)
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        HStack {
+                                            if let ex = existing {
+                                                Text(ex.isConfigured ? "Aktif ✓" : "Anahtar Eksik")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(ex.isConfigured ? .green : .orange)
+                                            } else {
+                                                Button("+ Ekle") {
+                                                    let added = engine.addPresetProvider(kind: kind)
+                                                    feedback[added.id] = (true, "\(added.name) eklendi; API anahtarını girip Kaydet'e basın.")
+                                                }
+                                                .liquidGlassButton(prominent: false, tint: tint)
+                                                .controlSize(.mini)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                    .frame(width: 205, alignment: .leading)
+                                    .padding(10)
+                                    .liquidGlassCard(cornerRadius: 12, tint: existing?.isConfigured == true ? .green : tint)
+                                }
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .liquidGlassCard(cornerRadius: 16, tint: .green)
+
                     HStack {
                         GlassSectionHeader(
                             title: "Kayıtlı API Sağlayıcıları",
@@ -65,9 +120,15 @@ struct ProvidersSettingsView: View {
                     }
 
                     ForEach(engine.providers) { prov in
+                        let deletableKinds: Set<ProviderKind> = [
+                            .custom, .claude, .openai, .gemini, .groq, .nvidia,
+                            .opencodeZen, .routeway, .pollinations, .ovhcloud,
+                            .mistral, .cloudflare, .zai, .cohere, .sambanova, .cerebras, .huggingface
+                        ]
                         ProviderCard(
                             provider: prov,
                             healthStatus: engine.providerStatuses[prov.id],
+                            quotaUsage: engine.providerQuotaUsage[prov.id],
                             isBusy: busy.contains(prov.id),
                             feedback: feedback[prov.id],
                             onSave: { engine.updateProvider($0); feedback[$0.id] = (true, "Kaydedildi.") },
@@ -75,50 +136,26 @@ struct ProvidersSettingsView: View {
                             onTest: { run(prov.id) { await engine.testConnection(for: prov.id) } },
                             onEvrenTerms: { run(prov.id) { await engine.acceptEvrenTerms(for: prov.id) } },
                             onEvrenQuota: { run(prov.id) { await engine.checkEvrenQuota(for: prov.id) } },
-                            onDelete: prov.kind == .custom || prov.kind == .claude || prov.kind == .openai || prov.kind == .gemini ? { engine.deleteProvider(id: prov.id) } : nil
+                            onDelete: deletableKinds.contains(prov.kind) ? { engine.deleteProvider(id: prov.id) } : nil
                         )
                     }
 
-                    // BudgetGuard + ZDR + Concurrency Panel
+                    // ZDR + Concurrency Panel (BudgetGuard limits removed)
                     VStack(alignment: .leading, spacing: 10) {
                         GlassSectionHeader(
-                            title: "Bütçe Koruması, ZDR & Ağ Geçidi Sınırları",
-                            subtitle: "Görev/günlük harcama devre kesicisi, Zero Data Retention (OpenAI store:false · OpenRouter data_collection:deny) ve EVREN 4-slot kilidi.",
+                            title: "Gizlilik (ZDR) & Ağ Geçidi Eşzamanlılığı",
+                            subtitle: "Zero Data Retention (OpenAI store:false · OpenRouter data_collection:deny) ve EVREN paralel iş slotu kontrolü.",
                             systemImage: "shield.lefthalf.filled.badge.checkmark"
                         )
-                        Toggle("Zero Data Retention (ZDR) Modu — Sunucu veri saklamayı kapat", isOn: Binding(
-                            get: { engine.enableZDR },
-                            set: { engine.enableZDR = $0; engine.budgetPolicy.enableZDR = $0; engine.saveConfig() }
-                        ))
-                        .controlSize(.small)
+                        HStack(spacing: 16) {
+                            Toggle("Zero Data Retention (ZDR) Modu — Sunucu veri saklamayı kapat", isOn: Binding(
+                                get: { engine.enableZDR },
+                                set: { engine.enableZDR = $0; engine.budgetPolicy.enableZDR = $0; engine.saveConfig() }
+                            ))
+                            .controlSize(.small)
 
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Görev Üst Sınırı ($/task)").font(.caption2).foregroundStyle(.secondary)
-                                TextField("0.50", value: Binding(
-                                    get: { engine.budgetPolicy.maxTaskUSD },
-                                    set: { engine.budgetPolicy.maxTaskUSD = max(0.05, $0); engine.saveConfig() }
-                                ), format: .number.precision(.fractionLength(2)))
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 90)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Günlük Üst Sınır ($/day)").font(.caption2).foregroundStyle(.secondary)
-                                TextField("5.00", value: Binding(
-                                    get: { engine.budgetPolicy.maxDailyUSD },
-                                    set: { engine.budgetPolicy.maxDailyUSD = max(0.25, $0); engine.saveConfig() }
-                                ), format: .number.precision(.fractionLength(2)))
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 90)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Maks Tur/Görev").font(.caption2).foregroundStyle(.secondary)
-                                Stepper("\(engine.budgetPolicy.maxTurnsPerTask)", value: Binding(
-                                    get: { engine.budgetPolicy.maxTurnsPerTask },
-                                    set: { engine.budgetPolicy.maxTurnsPerTask = max(5, min(60, $0)); engine.saveConfig() }
-                                ), in: 5...60)
-                                .font(.caption.monospacedDigit())
-                            }
+                            Spacer()
+
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("EVREN Eşzamanlı Slot").font(.caption2).foregroundStyle(.secondary)
                                 Stepper("\(engine.evrenMaxConcurrency)/4", value: Binding(
@@ -127,11 +164,6 @@ struct ProvidersSettingsView: View {
                                 ), in: 1...8)
                                 .font(.caption.monospacedDigit())
                             }
-                        }
-                        if !engine.budgetWarningMessage.isEmpty {
-                            Text(engine.budgetWarningMessage)
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
                         }
                     }
                     .padding(16)
@@ -156,6 +188,7 @@ struct ProvidersSettingsView: View {
 struct ProviderCard: View {
     let provider: APIProviderConfig
     let healthStatus: ProviderHealthStatus?
+    let quotaUsage: ProviderQuotaUsage?
     let isBusy: Bool
     let feedback: (Bool, String)?
     let onSave: (APIProviderConfig) -> Void
@@ -172,11 +205,11 @@ struct ProviderCard: View {
     @State private var validationError: String? = nil
     @FocusState private var isAPIKeyFocused: Bool
 
-    init(provider: APIProviderConfig, healthStatus: ProviderHealthStatus? = nil, isBusy: Bool, feedback: (Bool, String)?,
+    init(provider: APIProviderConfig, healthStatus: ProviderHealthStatus? = nil, quotaUsage: ProviderQuotaUsage? = nil, isBusy: Bool, feedback: (Bool, String)?,
          onSave: @escaping (APIProviderConfig) -> Void, onFetch: @escaping () -> Void,
          onTest: @escaping () -> Void, onEvrenTerms: @escaping () -> Void,
          onEvrenQuota: @escaping () -> Void, onDelete: (() -> Void)?) {
-        self.provider = provider; self.healthStatus = healthStatus; self.isBusy = isBusy; self.feedback = feedback
+        self.provider = provider; self.healthStatus = healthStatus; self.quotaUsage = quotaUsage; self.isBusy = isBusy; self.feedback = feedback
         self.onSave = onSave; self.onFetch = onFetch; self.onTest = onTest
         self.onEvrenTerms = onEvrenTerms; self.onEvrenQuota = onEvrenQuota; self.onDelete = onDelete
         _draft = State(initialValue: provider)
@@ -223,6 +256,20 @@ struct ProviderCard: View {
                 Text(provider.isConfigured ? "Aktif" : "Anahtar Gerekli")
                     .font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 3)
                     .liquidGlassCapsule(tint: provider.isConfigured ? .green : .orange, interactive: false)
+                Text(provider.kind.quotaProfile.quotaBadge)
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                    .liquidGlassCapsule(interactive: false)
+                if let q = quotaUsage, q.requestsToday() > 0 {
+                    let rpmStr = "\(q.requestsLastMinute())/dk"
+                    let rpdStr = provider.kind.quotaProfile.requestsPerDay.map { "\(q.requestsToday())/\($0) gün" } ?? "\(q.requestsToday()) gün"
+                    Text("Kullanım: \(rpmStr) · \(rpdStr)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.teal)
+                        .padding(.horizontal, 7).padding(.vertical, 2.5)
+                        .liquidGlassCapsule(tint: .teal, interactive: false)
+                }
                 if provider.kind == .evren {
                     let termsOK = (provider.evrenTermsAcceptedVersion?.isEmpty == false)
                     Text(termsOK ? "Şartlar Onaylı ✓" : "Şart Onayı Gerekli")
@@ -451,19 +498,16 @@ struct AddProviderSheet: View {
             Text("Yeni Sağlayıcı / Bulut API Ekle").font(.title3.bold())
             Form {
                 Picker("Tür / Protokol", selection: $selectedKind) {
-                    Text("Claude (Anthropic /v1/messages)").tag(ProviderKind.claude)
-                    Text("OpenAI (/v1/responses)").tag(ProviderKind.openai)
-                    Text("Gemini (Google AI Native)").tag(ProviderKind.gemini)
-                    Text("OpenRouter").tag(ProviderKind.openRouter)
-                    Text("Kilo Gateway").tag(ProviderKind.kilo)
-                    Text("EVREN (SAYZEK)").tag(ProviderKind.evren)
-                    Text("Groq Cloud").tag(ProviderKind.groq)
-                    Text("NVIDIA NIM").tag(ProviderKind.nvidia)
-                    Text("Özel OpenAI-Uyumlu").tag(ProviderKind.custom)
+                    ForEach(ProviderKind.allCases.filter { $0 != .antigravityCLI }) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
                 }
                 .onChange(of: selectedKind) { _, next in
                     applyPreset(next)
                 }
+                Text("Kota/Kısıt: \(selectedKind.quotaProfile.quotaBadge) · \(selectedKind.quotaProfile.verificationNote)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 TextField("Ad", text: $name)
                 TextField("Base URL", text: $baseURL)
                 Picker("Auth", selection: $auth) { ForEach(AuthHeaderStyle.allCases) { s in Text(s.label).tag(s) } }
@@ -501,6 +545,11 @@ struct MultiAgentTaskView: View {
     @State private var swarmMaxLoops: Int = 1
     @State private var rearrangeFlow: String = ""
     @State private var swarmFeedback: String = ""
+
+    private var needsAutoTeamForCurrentSelection: Bool {
+        (mode == .debate && selected.count == 1)
+            || (mode == .swarms && selected.count == 1 && swarmTopology.minAgents >= 2)
+    }
 
     var body: some View {
         ZStack {
@@ -628,17 +677,8 @@ struct MultiAgentTaskView: View {
 
                             Spacer()
 
-                            if engine.isRunningPipeline {
-                                Button(role: .destructive) {
-                                    engine.cancelPipeline()
-                                } label: {
-                                    Label("Durdur", systemImage: "stop.circle.fill")
-                                }
-                                .liquidGlassButton(prominent: true, tint: .red)
-                            } else {
-                                let notEnoughAgents = (mode == .debate && selected.count < 2)
-                                    || (mode == .swarms && selected.count < swarmTopology.minAgents)
-                                Button("Başlat") {
+                            HStack(spacing: 8) {
+                                Button(engine.isRunningPipeline ? "Paralel Başlat" : "Başlat") {
                                     let ids = engine.agents.filter { selected.contains($0.id) }.map { $0.id }
                                     engine.runOfficePipeline(
                                         goal: goal,
@@ -651,7 +691,17 @@ struct MultiAgentTaskView: View {
                                     )
                                 }
                                 .liquidGlassButton(prominent: true, tint: .indigo)
-                                .disabled(goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selected.isEmpty || notEnoughAgents)
+                                .disabled(goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selected.isEmpty)
+
+                                if engine.isRunningPipeline {
+                                    Button(role: .destructive) {
+                                        engine.cancelPipeline()
+                                    } label: {
+                                        let activeCount = max(1, engine.activePipelineTasks.count)
+                                        Label(activeCount > 1 ? "Durdur (\(activeCount))" : "Durdur", systemImage: "stop.circle.fill")
+                                    }
+                                    .liquidGlassButton(prominent: true, tint: .red)
+                                }
                             }
                         }
 
@@ -661,14 +711,10 @@ struct MultiAgentTaskView: View {
                                 .font(.system(.caption, design: .monospaced))
                         }
 
-                        if mode == .debate && selected.count < 2 {
-                            Text("⚠️ Canlı Tartışma (Çok Turlu) modu için aşağıdan en az 2 ajan seçin.")
+                        if needsAutoTeamForCurrentSelection {
+                            Text("ℹ️ 1 ajan seçili — başlatıldığında eksik tamamlayıcı uzman ekip otomatik işe alınır.")
                                 .font(.caption)
-                                .foregroundStyle(.orange)
-                        } else if mode == .swarms && selected.count < swarmTopology.minAgents {
-                            Text("⚠️ \(swarmTopology.rawValue) topolojisi için en az \(swarmTopology.minAgents) ajan seçin.")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(.teal)
                         } else if mode == .swarms {
                             Text(swarmTopology.summary).font(.caption).foregroundStyle(.secondary)
                         } else {
@@ -706,7 +752,8 @@ struct MultiAgentTaskView: View {
                         ForEach(engine.agents) { a in
                             let on = selected.contains(a.id)
                             let prov = engine.provider(for: a.providerId)
-                            let ready = prov?.isConfigured ?? false
+                            let online = engine.providerStatuses[a.providerId]?.isOnline != false
+                            let ready = (prov?.isConfigured ?? false) && online
                             Button {
                                 if on { selected.remove(a.id) } else { selected.insert(a.id) }
                             } label: {

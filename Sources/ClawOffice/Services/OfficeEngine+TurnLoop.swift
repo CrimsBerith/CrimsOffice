@@ -63,7 +63,6 @@ extension OfficeEngine {
             fileLocks.release(ownerId: lockOwner)
         }
         let childToken = UUID()
-        activeTaskTokens[peer.id] = childToken
         let childTask = Task { @MainActor [weak self] () -> String? in
             guard let self else { return nil }
             return await self.executeTurn(
@@ -75,7 +74,7 @@ extension OfficeEngine {
                 turnToken: childToken
             )
         }
-        activeTasks[peer.id] = Task { @MainActor in
+        activeChildTasks[peer.id, default: [:]][childToken] = Task { @MainActor in
             await withTaskCancellationHandler {
                 _ = await childTask.value
             } onCancel: {
@@ -89,9 +88,9 @@ extension OfficeEngine {
         }
         let childEditedPaths = fileEdits.filter { !editIdsBefore.contains($0.id) && !$0.rolledBack }.map(\.relativePath)
         let childDidEdit = !childEditedPaths.isEmpty
-        if activeTaskTokens[peer.id] == childToken {
-            activeTasks.removeValue(forKey: peer.id)
-            activeTaskTokens.removeValue(forKey: peer.id)
+        activeChildTasks[peer.id]?.removeValue(forKey: childToken)
+        if activeChildTasks[peer.id]?.isEmpty == true {
+            activeChildTasks.removeValue(forKey: peer.id)
         }
         if Task.isCancelled {
             return (
@@ -160,7 +159,8 @@ extension OfficeEngine {
         reasoningStepLabel: String?,
         preserveExistingProseWhenEmpty: Bool,
         handoffDepth: Int = 0,
-        forceOneTurnFallback: Bool = false
+        forceOneTurnFallback: Bool = false,
+        precomputedHybridMemory: String?? = nil
     ) async -> (response: LLMFinalResponse, provider: APIProviderConfig, usedFallback: Bool, lastError: Error?) {
         let effectiveSelectionMode: ModelSelectionMode = (forceOneTurnFallback && agentSnapshot.modelSelectionMode == .locked)
             ? .lockedWithFallback
@@ -169,7 +169,7 @@ extension OfficeEngine {
             primaryProvider: primaryProvider,
             primaryModel: primaryModel,
             agentFallbackModelIds: agentSnapshot.fallbackModelIds,
-            preferIdleOverBusy: true,
+            preferIdleOverBusy: effectiveSelectionMode == .auto,
             modelSelectionMode: effectiveSelectionMode
         )
         let prioritizedCandidates: [(provider: APIProviderConfig, model: String, isFallback: Bool)]
@@ -186,12 +186,17 @@ extension OfficeEngine {
 
         let trimmedPromptForMemory = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefetchedHybrid: String?
-        if !trimmedPromptForMemory.isEmpty && !CognitiveOrchestrator.isLightweightConversationalPrompt(trimmedPromptForMemory) {
+        if let precomputed = precomputedHybridMemory {
+            prefetchedHybrid = precomputed
+        } else if !trimmedPromptForMemory.isEmpty
+                    && !CognitiveOrchestrator.isLightweightConversationalPrompt(trimmedPromptForMemory)
+                    && !CognitiveOrchestrator.isTeamOrOfficeControlPrompt(trimmedPromptForMemory) {
             let cleanWS = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
             prefetchedHybrid = await memoryService.assembleHybridPromptContextAsync(
                 query: trimmedPromptForMemory,
                 agentId: (zone == .desk && handoffDepth == 0) ? agentSnapshot.id : (UUID(uuidString: "00000000-0000-0000-0000-000000000000") ?? agentSnapshot.id),
                 workspacePath: cleanWS.isEmpty ? nil : cleanWS,
+                projectId: currentProjectId,
                 maxChars: 1500
             )
         } else {
@@ -208,7 +213,7 @@ extension OfficeEngine {
             let isFallbackAttempt = idx > 0 || cand.isFallback || isSwitchedFromPrimary
             let candAgyConvId = (!isSwitchedFromPrimary && currentProv.kind == .antigravityCLI) ? agyConversationId : nil
 
-            if idx > 0 || cand.isFallback {
+            if isSwitchedFromPrimary {
                 let primaryBusyOrCooled = (modelMetrics[ModelRouteKey(providerId: primaryProvider.id, modelId: primaryModel)]?.inFlightCount ?? 0) > 0
                     || isModelInCooldown(providerId: primaryProvider.id, modelId: primaryModel)
                     || isProviderInCooldown(primaryProvider.id)
@@ -231,7 +236,7 @@ extension OfficeEngine {
                 providerOverride: currentProv,
                 userPrompt: userPrompt,
                 includePersonalMemory: zone == .desk && handoffDepth == 0,
-                hybridMemoryOverride: prefetchedHybrid
+                hybridMemoryOverride: prefetchedHybrid ?? ""
             )
 
             var overflowAttemptsForCand = 0
@@ -253,6 +258,7 @@ extension OfficeEngine {
                         preserveExistingProseWhenEmpty: preserveExistingProseWhenEmpty
                     )
                     endModelInFlight(providerId: currentProv.id, modelId: currentModel)
+                    recordProviderRateLimitSnapshot(providerId: currentProv.id, snapshot: res.rateLimits)
                     let cacheRatio = res.inputTokens > 0 ? min(1.0, Double(res.cachedTokens) / Double(res.inputTokens)) : 0.0
                     let turnSpecialty = RoleSpecialty.classify(name: agentSnapshot.name, title: agentSnapshot.title, prompt: agentSnapshot.systemPrompt, hint: currentModel)
                     recordModelSuccess(providerId: currentProv.id, modelId: currentModel, latencyMs: res.latencyMs, cacheHitRate: cacheRatio, roleSpecialty: turnSpecialty)
@@ -593,7 +599,8 @@ extension OfficeEngine {
                 agentName: agentName,
                 role: "user",
                 content: persistedUserContent,
-                knownSecrets: knownSecretsForRedaction()
+                knownSecrets: knownSecretsForRedaction(),
+                projectId: currentProjectId
             )
         }
         let reqId = beginTrackedRequest(title: prompt, prompt: prompt, agentName: agentName, modelName: model)
@@ -637,7 +644,8 @@ extension OfficeEngine {
                             createdAt: msg.timestamp,
                             toolCalls: msg.toolCalls,
                             knownSecrets: secrets,
-                            isCompacted: true
+                            isCompacted: true,
+                            projectId: currentProjectId
                         )
                     }
                 }
@@ -679,6 +687,23 @@ extension OfficeEngine {
             handoffDepth: handoffDepth
         ) && prov.kind != .antigravityCLI && prov.isConfigured && !(prov.kind == .evren && agents.filter(\.status.isBusy).count >= 2)
 
+        let trimmedPromptOnce = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let precomputedTurnHybrid: String?
+        if !trimmedPromptOnce.isEmpty
+            && !CognitiveOrchestrator.isLightweightConversationalPrompt(trimmedPromptOnce)
+            && !CognitiveOrchestrator.isTeamOrOfficeControlPrompt(trimmedPromptOnce) {
+            let cleanWS = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            precomputedTurnHybrid = await memoryService.assembleHybridPromptContextAsync(
+                query: trimmedPromptOnce,
+                agentId: (zone == .desk && handoffDepth == 0) ? initialSnapshot.id : (UUID(uuidString: "00000000-0000-0000-0000-000000000000") ?? initialSnapshot.id),
+                workspacePath: cleanWS.isEmpty ? nil : cleanWS,
+                projectId: currentProjectId,
+                maxChars: 1500
+            )
+        } else {
+            precomputedTurnHybrid = nil
+        }
+
         let initialOutcome: (response: LLMFinalResponse, provider: APIProviderConfig, usedFallback: Bool, lastError: Error?)
         if useQuantumSStar,
            let quantumOutcome = await runQuantumSuperpositionStep(
@@ -707,7 +732,8 @@ extension OfficeEngine {
                 reasoningStepLabel: nil,
                 preserveExistingProseWhenEmpty: false,
                 handoffDepth: handoffDepth,
-                forceOneTurnFallback: forceOneTurnFallback
+                forceOneTurnFallback: forceOneTurnFallback,
+                precomputedHybridMemory: .some(precomputedTurnHybrid)
             )
         }
 
@@ -718,6 +744,20 @@ extension OfficeEngine {
 
         if let initialErr = initialOutcome.lastError {
             advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: model, failed: true)
+            if shouldPersistMemory {
+                memoryService.recordLearningEpisode(
+                    projectId: currentProjectId,
+                    category: .turnFailure,
+                    agentRole: initialSnapshot.title,
+                    triggerPattern: String(prompt.prefix(160)),
+                    failureContext: "Model: \(prov.name)/\(model) · \(initialErr.localizedDescription)",
+                    rootCause: initialErr.localizedDescription,
+                    avoidanceRule: "Bağlamı küçült, tek seferlik net hedef ver ve hata veren sağlayıcıyı dinlenme penceresinde atla.",
+                    severity: 2,
+                    resolved: false,
+                    knownSecrets: knownSecretsForRedaction()
+                )
+            }
             if let loc = liveIndices() {
                 agents[loc.ai].messages[loc.mi].content = "⚠️ Hata: Tüm model adayları denendi ancak yanıt alınamadı (\(initialErr.localizedDescription))."
                 agents[loc.ai].status = .error
@@ -809,37 +849,15 @@ extension OfficeEngine {
             }
         }
 
-        // Continuous Multi-Step Autonomous ReAct Loop (bounded by both turn count & BudgetGuardService)
-        let maxIterations = min(budgetPolicy.maxTurnsPerTask, handoffDepth == 0 ? 48 : 24)
-        let maxAutoContinues = handoffDepth == 0 ? 8 : 0
+        // Continuous Multi-Step Autonomous ReAct Loop (BudgetGuard circuit breaker removed)
+        let maxIterations = handoffDepth == 0 ? 18 : 10
+        let maxAutoContinues = handoffDepth == 0 ? 3 : 0
         var activeModelName = res.resolvedModel
         var totalLatencyMs = res.latencyMs
         var totalInputTokens = res.inputTokens
         var totalOutputTokens = res.outputTokens
         var totalCachedTokens = res.cachedTokens
         var totalReasoningTokens = res.reasoningTokens
-        let budgetTaskId = UUID()
-        defer { BudgetGuardService.shared.resetTask(budgetTaskId) }
-        let initialBudget = BudgetGuardService.shared.recordUsageAndEvaluate(
-            taskId: budgetTaskId,
-            providerKind: successfulProv.kind,
-            modelId: activeModelName,
-            inputTokens: res.inputTokens,
-            outputTokens: res.outputTokens,
-            cachedTokens: res.cachedTokens,
-            turnsIncrement: 1,
-            policy: budgetPolicy
-        )
-        switch initialBudget {
-        case .ok:
-            break
-        case .warning(let warnMsg, _, _):
-            budgetWarningMessage = warnMsg
-            log(.warning, source: "BudgetGuard", warnMsg)
-        case .exceeded(let reason, _, _):
-            budgetWarningMessage = reason
-            log(.error, source: "BudgetGuard", "🛑 \(reason)")
-        }
         var turnAgyConversationId = successfulProv.kind == .antigravityCLI ? res.agyConversationId : nil
         var didStepFail = false
         var didRequestHumanHandoff = false
@@ -852,11 +870,7 @@ extension OfficeEngine {
             searchedTopicsByAgent[agentId] = []
         }
 
-        if enableLocalTools && initialBudget.isExceeded {
-            if case .exceeded(let reason, _, _) = initialBudget, let loc = liveIndices() {
-                agents[loc.ai].messages[loc.mi].content += "\n\n> 🛑 **BudgetGuard:** \(reason)"
-            }
-        } else if enableLocalTools {
+        if enableLocalTools {
             var currentContent = res.content
             var lastMeaningfulProse = initialClean
             var iterationCount = 0
@@ -867,6 +881,11 @@ extension OfficeEngine {
             var lastToolSignature: String? = nil
             var duplicateCallStreak = 0
             var recentToolSignatures: [String] = []
+            var failedToolCounts: [String: Int] = [:]
+            var lastToolFailureOutput: [String: String] = [:]
+            var lastSingleToolFamily = ""
+            var consecutiveSingleToolFamilyTurns = 0
+            var consecutiveExplorationTurns = 0
             var allRecordedToolCalls: [ToolCallRecord] = res.toolCalls
             var currentHistory = history
             currentHistory.append(ChatMessage(
@@ -877,32 +896,7 @@ extension OfficeEngine {
             ))
 
             func checkBudgetStep(_ nextStepLabel: String, stepResp: LLMFinalResponse? = nil) -> Bool {
-                let eval = BudgetGuardService.shared.recordUsageAndEvaluate(
-                    taskId: budgetTaskId,
-                    providerKind: successfulProv.kind,
-                    modelId: activeModelName,
-                    inputTokens: stepResp?.inputTokens ?? 0,
-                    outputTokens: stepResp?.outputTokens ?? 0,
-                    cachedTokens: stepResp?.cachedTokens ?? 0,
-                    turnsIncrement: stepResp == nil ? 0 : 1,
-                    policy: budgetPolicy
-                )
-                switch eval {
-                case .ok:
-                    return true
-                case .warning(let warnMsg, _, _):
-                    budgetWarningMessage = warnMsg
-                    log(.warning, source: "BudgetGuard", warnMsg)
-                    return true
-                case .exceeded(let reason, _, _):
-                    budgetWarningMessage = reason
-                    log(.error, source: "BudgetGuard", "🛑 [\(nextStepLabel)] \(reason)")
-                    if let loc = liveIndices() {
-                        let base = lastMeaningfulProse.isEmpty ? agents[loc.ai].messages[loc.mi].content : (bannerPrefix + lastMeaningfulProse)
-                        agents[loc.ai].messages[loc.mi].content = base + "\n\n> 🛑 **BudgetGuard Devre Kesici:** \(reason)"
-                    }
-                    return false
-                }
+                return true
             }
 
             func applyStepOutcome(
@@ -1049,7 +1043,8 @@ extension OfficeEngine {
                             bannerPrefix: bannerPrefix,
                             reasoningStepLabel: "🧩 Araç biçimi onarılıyor...",
                             preserveExistingProseWhenEmpty: true,
-                            handoffDepth: handoffDepth
+                            handoffDepth: handoffDepth,
+                            precomputedHybridMemory: .some(precomputedTurnHybrid)
                         )
                         if Task.isCancelled {
                             resetCancelled()
@@ -1103,6 +1098,20 @@ extension OfficeEngine {
                                     language: lang,
                                     verificationCmd: verifyCmd,
                                     verified: true,
+                                    knownSecrets: knownSecretsForRedaction(),
+                                    projectId: currentProjectId
+                                )
+                                memoryService.recordLearningEpisode(
+                                    projectId: currentProjectId,
+                                    category: .buildError,
+                                    agentRole: initialSnapshot.title,
+                                    triggerPattern: lastBuildFailurePattern,
+                                    failureContext: "Build Gate: \(verifyCmd)",
+                                    rootCause: "Derleme/test hatası \(buildGateCycles) onarım turunda çözüldü.",
+                                    avoidanceRule: "Düzenleme sonrası hemen \(verifyCmd) çalıştır ve şu çözüme dikkat et: \(String(fixNote.prefix(180)))",
+                                    verifiedFix: fixNote,
+                                    severity: 2,
+                                    resolved: true,
                                     knownSecrets: knownSecretsForRedaction()
                                 )
                             }
@@ -1113,6 +1122,20 @@ extension OfficeEngine {
                         } else if buildGateCycles >= 2 || iterationCount + 1 >= maxIterations {
                             lastBuildVerification = (false, "❌ `\(verifyCmd)` (\(buildGateCycles) onarım sonrası başarısız)")
                             log(.warning, source: "Build Gate", "❌ \(verifyCmd) \(buildGateCycles) onarım denemesi sonrası da başarısız.")
+                            if shouldPersistMemory {
+                                memoryService.recordLearningEpisode(
+                                    projectId: currentProjectId,
+                                    category: .buildError,
+                                    agentRole: initialSnapshot.title,
+                                    triggerPattern: String(gateRes.output.prefix(200)),
+                                    failureContext: "Build Gate: \(verifyCmd) (\(buildGateCycles) deneme)",
+                                    rootCause: String(gateRes.output.prefix(400)),
+                                    avoidanceRule: "Önceki \(buildGateCycles) otomatik onarım başarısız oldu; değişikliği küçük parçalara böl veya checkpoint geri alımı değerlendir.",
+                                    severity: 3,
+                                    resolved: false,
+                                    knownSecrets: knownSecretsForRedaction()
+                                )
+                            }
                             if let loc = liveIndices() {
                                 agents[loc.ai].messages[loc.mi].content += "\n\n> ⚠️ **Build Gate Başarısız:** `\(verifyCmd)` hatası giderilemedi."
                             }
@@ -1146,7 +1169,8 @@ extension OfficeEngine {
                                 bannerPrefix: bannerPrefix,
                                 reasoningStepLabel: "🔧 Build onarımı (\(buildGateCycles)/2)...",
                                 preserveExistingProseWhenEmpty: true,
-                                handoffDepth: handoffDepth
+                                handoffDepth: handoffDepth,
+                                precomputedHybridMemory: .some(precomputedTurnHybrid)
                             )
                             if Task.isCancelled {
                                 resetCancelled()
@@ -1158,12 +1182,29 @@ extension OfficeEngine {
                     }
 
                     let currentProse = PowerShellTools.stripToolTags(from: currentContent)
-                    if !didRequestHumanHandoff, let continuePrompt = Self.autoContinuationDirective(
+                    let teamControlToolNames: Set<String> = ["hire_agent", "dismiss_agent", "list_agents", "assign_task", "delegate", "run_swarm", "create_plan"]
+                    let executedToolNames = allRecordedToolCalls.map { PowerShellTools.canonicalToolName($0.name).lowercased() }
+                    let executedTeamToolCount = executedToolNames.filter { teamControlToolNames.contains($0) }.count
+                    let swarmInTurn = allRecordedToolCalls.filter {
+                        PowerShellTools.canonicalToolName($0.name).lowercased() == "run_swarm" && $0.succeeded
+                    }.count
+                    let isLightweightChat = CognitiveOrchestrator.isLightweightConversationalPrompt(prompt)
+                        || (CognitiveOrchestrator.isTeamOrOfficeControlPrompt(prompt) && executedTeamToolCount > 0)
+                    let hasSubstantialReport = allRecordedToolCalls.count >= 4
+                        && !currentProse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && (currentProse.contains("### ") || currentProse.contains("✅"))
+                    let hasActivePlan = planTasks.contains(where: { $0.status == .inProgress || $0.status == .pending })
+                    let allowAutoContinue = !didRequestHumanHandoff
+                        && !isLightweightChat
+                        && !(hasSubstantialReport && !hasActivePlan)
+                    if allowAutoContinue, let continuePrompt = Self.autoContinuationDirective(
                         userPrompt: prompt,
                         currentProse: currentProse,
                         planTasks: planTasks,
                         hiredInTurn: hiredInTurn,
                         delegatedInTurn: delegatedInTurn,
+                        swarmInTurn: swarmInTurn,
+                        executedToolNames: executedToolNames,
                         autoContinueCount: autoContinueCount,
                         maxAutoContinues: maxAutoContinues,
                         handoffDepth: handoffDepth
@@ -1202,7 +1243,8 @@ extension OfficeEngine {
                             bannerPrefix: bannerPrefix,
                             reasoningStepLabel: "🚀 Otonom devam (\(iterationCount)/\(maxIterations))...",
                             preserveExistingProseWhenEmpty: true,
-                            handoffDepth: handoffDepth
+                            handoffDepth: handoffDepth,
+                            precomputedHybridMemory: .some(precomputedTurnHybrid)
                         )
                         if Task.isCancelled {
                             resetCancelled()
@@ -1236,202 +1278,367 @@ extension OfficeEngine {
                             && recentToolSignatures[n - 1] != recentToolSignatures[n - 2]
                     }()
                     if duplicateCallStreak >= 2 || isABABCycle {
+                        if shouldPersistMemory {
+                            memoryService.recordLearningEpisode(
+                                projectId: currentProjectId,
+                                category: .struggle,
+                                agentRole: initialSnapshot.title,
+                                triggerPattern: "Tekrarlayan döngü: \(call.name)(\(String(call.argument.prefix(100))))",
+                                failureContext: "Ajan aynı/ABAB araç çağrısında sıkıştı.",
+                                rootCause: "Araç sonucu bekleneni vermediği halde aynı parametre tekrarlandı.",
+                                avoidanceRule: "Aynı \(call.name) çağrısını tekrarlama; önce read_file/search_code ile durumu oku veya farklı parametre dene.",
+                                severity: 2,
+                                resolved: false,
+                                knownSecrets: knownSecretsForRedaction()
+                            )
+                        }
                         return "Aynı araç çağrısı döngüsü (\(call.name)) tespit edildi; farklı bir parametre/komut kullan veya sonraki plan görevine geç."
                     }
                     return nil
                 }
 
-                // Execute pure read-only batches concurrently using unified PowerShellTools.isReadOnlyToolName
-                let engineHandledReadOnly: Set<String> = ["list_agents", "list_connectors", "swarm_status"]
-                let allPureLocalReads = calls.count > 1 && calls.allSatisfy {
-                    let cname = PowerShellTools.canonicalToolName($0.name).lowercased()
-                    return PowerShellTools.isReadOnlyToolName(cname) && !engineHandledReadOnly.contains(cname)
+                struct ToolDispatchOutcome {
+                    let output: String
+                    let record: ToolCallRecord
+                    var toolCallIncrement: Int = 0
+                    var delegatedTarget: String? = nil
+                    var delegationSucceeded: Bool = false
+                    var didEditFiles: Bool = false
+                    var editedPaths: [String] = []
+                    var markedBuildPass: Bool = false
+                    var requestedHandoff: Bool = false
                 }
-                if allPureLocalReads {
-                    var uniqueCalls: [(Int, ParsedToolCall)] = []
-                    var blockedIndices: [Int: String] = [:]
-                    for (idx, call) in calls.enumerated() {
-                        if let loopMsg = checkDuplicateAndTrack(call) {
-                            blockedIndices[idx] = loopMsg
-                        } else {
-                            uniqueCalls.append((idx, call))
-                        }
+
+                struct ParsedDelegationSpec {
+                    let target: String
+                    let taskTitle: String?
+                    let subTask: String
+                    let lockPaths: [String]
+                }
+
+                func parseDelegationSpec(_ call: ParsedToolCall) -> ParsedDelegationSpec {
+                    let parts = call.argument.components(separatedBy: "|||")
+                    let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let taskIdOrTitle: String?
+                    let subTask: String
+                    if call.name == "assign_task" {
+                        taskIdOrTitle = parts.count >= 3 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Ekip Görevi (\(targetName))"
+                        subTask = parts.count >= 3 ? parts.dropFirst(2).joined(separator: "|||") : (parts.count == 2 ? parts[1] : call.argument)
+                    } else {
+                        taskIdOrTitle = nil
+                        subTask = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : call.argument
                     }
-                    if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
-                        withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
-                            agents[aIdx].status = .runningTool
-                            agents[aIdx].currentPosition = Point2D(x: 0.80, y: 0.72)
-                            agents[aIdx].currentZone = .serverRack
-                            agents[aIdx].statusBubble = "⚡️ \(uniqueCalls.count) paralel okuma..."
-                        }
+                    let cPaths = FileLockRegistry.extractCandidatePaths(from: subTask, workspacePath: workspacePath)
+                    return ParsedDelegationSpec(target: targetName, taskTitle: taskIdOrTitle, subTask: subTask, lockPaths: cPaths)
+                }
+
+                let stepProviderId = successfulProv.id
+                let engineHandledReadOnly: Set<String> = ["list_agents", "list_connectors", "swarm_status"]
+                let remoteParallelToolNames: Set<String> = [
+                    "grounded_web_search", "fetch_url_context", "analyze_media",
+                    "escalate_to_architect", "run_sandbox_code", "run_swarm", "swarm_status"
+                ]
+
+                func isParallelSafeTool(_ call: ParsedToolCall) -> Bool {
+                    let cname = PowerShellTools.canonicalToolName(call.name).lowercased()
+                    if PowerShellTools.isReadOnlyToolName(cname) && !engineHandledReadOnly.contains(cname) {
+                        return true
                     }
-                    let wsSnapshot = workspacePath
-                    let rtkSnapshot = enableRTKProxy
-                    let writesSnapshot = allowFileWrites
-                    let resultsMap = await withTaskGroup(of: (Int, LocalToolResult).self) { group in
-                        for (idx, c) in uniqueCalls {
-                            group.addTask {
-                                let res = await PowerShellTools.executeAgentTool(
-                                    name: c.name,
-                                    argument: c.argument,
-                                    agentName: agentName,
-                                    workspacePath: wsSnapshot,
-                                    useRTK: rtkSnapshot,
-                                    allowWrites: writesSnapshot
-                                )
-                                return (idx, res)
+                    if remoteParallelToolNames.contains(cname) {
+                        return true
+                    }
+                    if (call.name == "delegate" || call.name == "assign_task") && handoffDepth < 3 {
+                        return true
+                    }
+                    return false
+                }
+
+                @MainActor
+                func runParallelSafeTool(_ call: ParsedToolCall) async -> ToolDispatchOutcome {
+                    let cname = PowerShellTools.canonicalToolName(call.name).lowercased()
+                    if PowerShellTools.isReadOnlyToolName(cname) && !engineHandledReadOnly.contains(cname) {
+                        let res = await Self.executeLocalToolOffMain(
+                            name: call.name,
+                            argument: call.argument,
+                            agentName: agentName,
+                            workspacePath: workspacePath,
+                            useRTK: enableRTKProxy,
+                            allowWrites: allowFileWrites
+                        )
+                        log(.tool, source: agentName, "⚡️ \(call.name) → \(res.commandUsed.prefix(50))")
+                        return ToolDispatchOutcome(
+                            output: "[\(call.name) (`\(res.commandUsed)`)]:\n\(res.output)",
+                            record: ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded),
+                            toolCallIncrement: 1
+                        )
+                    }
+
+                    if call.name == "delegate" || call.name == "assign_task" {
+                        let dSpec = parseDelegationSpec(call)
+                        let resDel = await performDelegation(
+                            fromAgentId: agentId,
+                            callerName: agentName,
+                            targetName: dSpec.target,
+                            subTask: dSpec.subTask,
+                            taskIdentifier: dSpec.taskTitle,
+                            zone: zone,
+                            handoffDepth: handoffDepth,
+                            handoffChain: handoffChain
+                        )
+                        return ToolDispatchOutcome(
+                            output: resDel.output,
+                            record: resDel.record,
+                            delegatedTarget: dSpec.target,
+                            delegationSucceeded: resDel.succeeded,
+                            didEditFiles: resDel.didEditFiles,
+                            editedPaths: resDel.editedPaths
+                        )
+                    }
+
+                    switch call.name {
+                    case "grounded_web_search":
+                        let res = await CapabilityBridgeService.groundedWebSearch(
+                            query: call.argument,
+                            providers: providers,
+                            knownSecrets: knownSecretLiterals()
+                        )
+                        return ToolDispatchOutcome(
+                            output: res.output,
+                            record: ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded),
+                            toolCallIncrement: res.succeeded ? 1 : 0
+                        )
+                    case "fetch_url_context":
+                        let res = await CapabilityBridgeService.fetchURLContext(
+                            rawURL: call.argument,
+                            providers: providers,
+                            knownSecrets: knownSecretLiterals()
+                        )
+                        return ToolDispatchOutcome(
+                            output: res.output,
+                            record: ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded),
+                            toolCallIncrement: res.succeeded ? 1 : 0
+                        )
+                    case "analyze_media":
+                        let parts = call.argument.components(separatedBy: "|||")
+                        let fPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                        let q = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : "Görseli analiz et."
+                        let res = await CapabilityBridgeService.analyzeMedia(
+                            filePath: fPath,
+                            question: q,
+                            workspacePath: workspacePath,
+                            providers: providers,
+                            knownSecrets: knownSecretLiterals()
+                        )
+                        return ToolDispatchOutcome(
+                            output: res.output,
+                            record: ToolCallRecord(name: call.name, argument: fPath, output: res.output, succeeded: res.succeeded),
+                            toolCallIncrement: res.succeeded ? 1 : 0
+                        )
+                    case "escalate_to_architect":
+                        let parts = call.argument.components(separatedBy: "|||")
+                        let q = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                        let ctx = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : ""
+                        let res = await CapabilityBridgeService.escalateToArchitect(
+                            question: q,
+                            contextSummary: ctx,
+                            bridgeDepth: handoffDepth,
+                            callerProviderId: stepProviderId,
+                            providers: providers,
+                            knownSecrets: knownSecretLiterals()
+                        )
+                        return ToolDispatchOutcome(
+                            output: res.output,
+                            record: ToolCallRecord(name: call.name, argument: q, output: res.output, succeeded: res.succeeded),
+                            toolCallIncrement: res.succeeded ? 1 : 0
+                        )
+                    case "run_sandbox_code":
+                        guard allowFileWrites else {
+                            return ToolDispatchOutcome(
+                                output: "[run_sandbox_code]: Güvenlik ayarı: Dosya yazma izni kapalıyken kod çalıştırma devre dışı.",
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: "Dosya yazma kapalı", succeeded: false)
+                            )
+                        }
+                        let (lang, code): (String, String) = {
+                            let trimmed = call.argument.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.hasPrefix("{"),
+                               let data = trimmed.data(using: .utf8),
+                               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                                let l = (obj["language"] as? String) ?? (obj["lang"] as? String) ?? "python"
+                                let c = (obj["code"] as? String) ?? (obj["script"] as? String) ?? ""
+                                return (l, c)
                             }
-                        }
-                        var map: [Int: LocalToolResult] = [:]
-                        for await (idx, res) in group {
-                            map[idx] = res
-                        }
-                        return map
+                            let parts = call.argument.components(separatedBy: "|||")
+                            if parts.count >= 2 {
+                                return (parts[0].trimmingCharacters(in: .whitespacesAndNewlines), parts.dropFirst().joined(separator: "|||"))
+                            }
+                            return ("python", call.argument)
+                        }()
+                        let res = await CapabilityBridgeService.runSandboxCode(language: lang, code: code)
+                        return ToolDispatchOutcome(
+                            output: res.output,
+                            record: ToolCallRecord(name: call.name, argument: "\(lang) (\(code.count) kr)", output: res.output, succeeded: res.succeeded),
+                            toolCallIncrement: res.succeeded ? 1 : 0
+                        )
+                    case "run_swarm", "swarm_status":
+                        let ecoRes = await executeEcosystemOrBrowserTool(
+                            name: call.name,
+                            argument: call.argument,
+                            agentId: agentId,
+                            agentName: agentName
+                        )
+                        log(.tool, source: agentName, "🐝 \(call.name) → \(call.argument.prefix(60))")
+                        return ToolDispatchOutcome(
+                            output: "[\(call.name)]:\n\(ecoRes.output)",
+                            record: ToolCallRecord(name: call.name, argument: call.argument, output: ecoRes.output, succeeded: ecoRes.succeeded),
+                            toolCallIncrement: 1,
+                            requestedHandoff: ecoRes.requestedHandoff
+                        )
+                    default:
+                        return ToolDispatchOutcome(
+                            output: "[\(call.name)]: Bilinmeyen paralel araç.",
+                            record: ToolCallRecord(name: call.name, argument: call.argument, output: "Desteklenmiyor", succeeded: false)
+                        )
                     }
+                }
+
+                // Filter duplicate loops in call order before partitioning into concurrent waves & serial barriers.
+                var orderedOutcomes: [Int: ToolDispatchOutcome] = [:]
+                enum ExecutionSegment {
+                    case parallelBatch([(idx: Int, call: ParsedToolCall)])
+                    case serialCall(idx: Int, call: ParsedToolCall)
+                }
+                var segments: [ExecutionSegment] = []
+                var pendingParallel: [(idx: Int, call: ParsedToolCall)] = []
+
+                for (idx, call) in calls.enumerated() {
+                    if let loopMsg = checkDuplicateAndTrack(call) {
+                        orderedOutcomes[idx] = ToolDispatchOutcome(
+                            output: "[Tekrar Koruması]: \(loopMsg)",
+                            record: ToolCallRecord(name: call.name, argument: call.argument, output: loopMsg, succeeded: false)
+                        )
+                        continue
+                    }
+                    if isParallelSafeTool(call) {
+                        pendingParallel.append((idx, call))
+                    } else {
+                        if !pendingParallel.isEmpty {
+                            segments.append(.parallelBatch(pendingParallel))
+                            pendingParallel.removeAll()
+                        }
+                        segments.append(.serialCall(idx: idx, call: call))
+                    }
+                }
+                if !pendingParallel.isEmpty {
+                    segments.append(.parallelBatch(pendingParallel))
+                }
+
+                var shouldEarlyReturnContent: String? = nil
+
+                for segment in segments {
                     if Task.isCancelled {
                         resetCancelled()
                         return nil
                     }
-                    for (idx, call) in calls.enumerated() {
-                        if let loopMsg = blockedIndices[idx] {
-                            iterationOutputs.append("[Tekrar Koruması]: \(loopMsg)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: loopMsg, succeeded: false))
-                        } else if let toolRes = resultsMap[idx] {
-                            log(.tool, source: agentName, "⚡️ \(call.name) → \(toolRes.commandUsed.prefix(50))")
-                            iterationOutputs.append("[\(call.name) (`\(toolRes.commandUsed)`)]:\n\(toolRes.output)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: toolRes.output, succeeded: toolRes.succeeded))
-                            totalToolCallsExecuted += 1
-                        }
-                    }
-                    if let loc = liveIndices() {
-                        agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
-                    }
-                } else if calls.count > 1,
-                          handoffDepth < 3,
-                          calls.allSatisfy({ $0.name == "delegate" || $0.name == "assign_task" }) {
-                    // Concurrent wave execution for disjoint delegation targets using FileLockRegistry
-                    var specs: [(target: String, taskTitle: String?, subTask: String, lockPaths: [String], call: ParsedToolCall)] = []
-                    for call in calls {
-                        if let loopMsg = checkDuplicateAndTrack(call) {
-                            iterationOutputs.append("[Tekrar Koruması]: \(loopMsg)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: loopMsg, succeeded: false))
-                            continue
-                        }
-                        let parts = call.argument.components(separatedBy: "|||")
-                        let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                        let taskIdOrTitle: String?
-                        let subTask: String
-                        if call.name == "assign_task" {
-                            taskIdOrTitle = parts.count >= 3 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Ekip Görevi (\(targetName))"
-                            subTask = parts.count >= 3 ? parts.dropFirst(2).joined(separator: "|||") : (parts.count == 2 ? parts[1] : call.argument)
-                        } else {
-                            taskIdOrTitle = nil
-                            subTask = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : call.argument
-                        }
-                        let cPaths = FileLockRegistry.extractCandidatePaths(from: subTask, workspacePath: workspacePath)
-                        specs.append((targetName, taskIdOrTitle, subTask, cPaths, call))
-                    }
+                    switch segment {
+                    case .parallelBatch(let batch):
+                        // Partition delegation calls with conflicting target agents or overlapping file paths across conflict-free waves.
+                        var remaining = batch
+                        while !remaining.isEmpty && !Task.isCancelled {
+                            var wave: [(idx: Int, call: ParsedToolCall)] = []
+                            var deferred: [(idx: Int, call: ParsedToolCall)] = []
+                            var usedDelegationTargets: Set<String> = []
+                            var usedPaths: Set<String> = []
+                            var delegationCountInWave = 0
 
-                    // Partition specs into conflict-free waves (same target agent or overlapping file path serialized across waves)
-                    var remaining = specs
-                    while !remaining.isEmpty && !Task.isCancelled {
-                        var wave: [(target: String, taskTitle: String?, subTask: String, lockPaths: [String], call: ParsedToolCall)] = []
-                        var deferred: [(target: String, taskTitle: String?, subTask: String, lockPaths: [String], call: ParsedToolCall)] = []
-                        var usedAgents: Set<String> = []
-                        var usedPaths: Set<String> = []
-                        for item in remaining {
-                            let agentKey = item.target.lowercased()
-                            let hasPathConflict = !item.lockPaths.isEmpty && item.lockPaths.contains { usedPaths.contains($0) }
-                            if wave.count < 3 && !usedAgents.contains(agentKey) && !hasPathConflict {
-                                wave.append(item)
-                                usedAgents.insert(agentKey)
-                                usedPaths.formUnion(item.lockPaths)
-                            } else {
-                                deferred.append(item)
-                            }
-                        }
-                        if wave.isEmpty, let first = remaining.first {
-                            wave.append(first)
-                            deferred = Array(remaining.dropFirst())
-                        }
-                        remaining = deferred
-
-                        if wave.count == 1 {
-                            let w = wave[0]
-                            let resDel = await performDelegation(
-                                fromAgentId: agentId,
-                                callerName: agentName,
-                                targetName: w.target,
-                                subTask: w.subTask,
-                                taskIdentifier: w.taskTitle,
-                                zone: zone,
-                                handoffDepth: handoffDepth,
-                                handoffChain: handoffChain
-                            )
-                            if resDel.succeeded {
-                                delegatedInTurn += 1
-                                blackboard.write(key: "delegate:\(w.target)", value: resDel.output, authorAgent: w.target)
-                            }
-                            if resDel.didEditFiles {
-                                didEditCodeInTurn = true
-                                didRunBuildOrTestInTurn = false
-                                editedPathsInTurn.append(contentsOf: resDel.editedPaths)
-                            }
-                            iterationOutputs.append(resDel.output)
-                            allRecordedToolCalls.append(resDel.record)
-                        } else {
-                            let waveResults = await withTaskGroup(of: (Int, (output: String, record: ToolCallRecord, succeeded: Bool, didEditFiles: Bool, editedPaths: [String]), String).self) { group in
-                                for (idx, w) in wave.enumerated() {
-                                    group.addTask { @MainActor in
-                                        let r = await self.performDelegation(
-                                            fromAgentId: agentId,
-                                            callerName: agentName,
-                                            targetName: w.target,
-                                            subTask: w.subTask,
-                                            taskIdentifier: w.taskTitle,
-                                            zone: zone,
-                                            handoffDepth: handoffDepth,
-                                            handoffChain: handoffChain
-                                        )
-                                        return (idx, r, w.target)
+                            for item in remaining {
+                                if item.call.name == "delegate" || item.call.name == "assign_task" {
+                                    let dSpec = parseDelegationSpec(item.call)
+                                    let agentKey = dSpec.target.lowercased()
+                                    let hasPathConflict = !dSpec.lockPaths.isEmpty && dSpec.lockPaths.contains { usedPaths.contains($0) }
+                                    if delegationCountInWave < 8 && !usedDelegationTargets.contains(agentKey) && !hasPathConflict {
+                                        wave.append(item)
+                                        usedDelegationTargets.insert(agentKey)
+                                        usedPaths.formUnion(dSpec.lockPaths)
+                                        delegationCountInWave += 1
+                                    } else {
+                                        deferred.append(item)
                                     }
+                                } else {
+                                    wave.append(item)
                                 }
-                                var rows: [(Int, (output: String, record: ToolCallRecord, succeeded: Bool, didEditFiles: Bool, editedPaths: [String]), String)] = []
-                                for await row in group { rows.append(row) }
-                                return rows.sorted { $0.0 < $1.0 }
                             }
-                            for (_, resDel, tgt) in waveResults {
-                                if resDel.succeeded {
-                                    delegatedInTurn += 1
-                                    blackboard.write(key: "delegate:\(tgt)", value: resDel.output, authorAgent: tgt)
+                            if wave.isEmpty, let first = remaining.first {
+                                wave.append(first)
+                                deferred = Array(remaining.dropFirst())
+                            }
+                            remaining = deferred
+
+                            if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
+                                let hasDelegation = wave.contains { $0.call.name == "delegate" || $0.call.name == "assign_task" || $0.call.name == "run_swarm" }
+                                withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
+                                    agents[aIdx].status = hasDelegation ? .collaborating : .runningTool
+                                    if !hasDelegation {
+                                        agents[aIdx].currentPosition = Point2D(x: 0.80, y: 0.72)
+                                        agents[aIdx].currentZone = .serverRack
+                                    }
+                                    agents[aIdx].statusBubble = wave.count > 1
+                                        ? "⚡️ \(wave.count) eşzamanlı işlem..."
+                                        : "⚡️ \(wave[0].call.name)..."
                                 }
-                                if resDel.didEditFiles {
+                            }
+
+                            let waveOutcomes: [(Int, ToolDispatchOutcome)]
+                            if wave.count == 1 {
+                                let single = wave[0]
+                                let outcome = await runParallelSafeTool(single.call)
+                                waveOutcomes = [(single.idx, outcome)]
+                            } else {
+                                waveOutcomes = await withTaskGroup(of: (Int, ToolDispatchOutcome).self) { group in
+                                    for item in wave {
+                                        group.addTask { @MainActor in
+                                            let outcome = await runParallelSafeTool(item.call)
+                                            return (item.idx, outcome)
+                                        }
+                                    }
+                                    var rows: [(Int, ToolDispatchOutcome)] = []
+                                    for await row in group {
+                                        rows.append(row)
+                                    }
+                                    return rows
+                                }
+                            }
+                            if Task.isCancelled {
+                                resetCancelled()
+                                return nil
+                            }
+
+                            for (idx, res) in waveOutcomes {
+                                orderedOutcomes[idx] = res
+                                totalToolCallsExecuted += res.toolCallIncrement
+                                if res.delegationSucceeded, let tgt = res.delegatedTarget {
+                                    delegatedInTurn += 1
+                                    blackboard.write(key: "delegate:\(tgt)", value: res.output, authorAgent: tgt)
+                                }
+                                if res.didEditFiles {
                                     didEditCodeInTurn = true
                                     didRunBuildOrTestInTurn = false
-                                    editedPathsInTurn.append(contentsOf: resDel.editedPaths)
+                                    editedPathsInTurn.append(contentsOf: res.editedPaths)
                                 }
-                                iterationOutputs.append(resDel.output)
-                                allRecordedToolCalls.append(resDel.record)
+                                if res.requestedHandoff {
+                                    didRequestHumanHandoff = true
+                                }
                             }
                         }
-                    }
-                    if let loc = liveIndices() {
-                        agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
-                    }
-                } else {
-                    for call in calls {
-                        if Task.isCancelled {
-                            resetCancelled()
-                            return nil
-                        }
-                        if let loopMsg = checkDuplicateAndTrack(call) {
-                            iterationOutputs.append("[Tekrar Koruması]: \(loopMsg)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: loopMsg, succeeded: false))
-                            continue
-                        }
 
-                        if call.name == "create_plan" {
-                            let parts = call.argument.components(separatedBy: "|||")
+                    case .serialCall(let idx, let call):
+                        if call.name == "assign_task" || call.name == "delegate" {
+                            let err = "Maksimum ekip devir derinliğine (3) ulaşıldı; başka ajana devretme, elindeki bulgularla görevi kendin tamamla."
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: "[Devir Derinliği Sınırı]: \(err)",
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: err, succeeded: false)
+                            )
+                        } else if call.name == "create_plan" {
+                            let parts = PowerShellTools.splitToolPipeArguments(call.argument)
                             let pGoal = parts.count > 1 ? parts[0] : prompt
                             let pTasks = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : call.argument
                             let summary = applyCreatePlan(goal: pGoal, rawTasks: pTasks, by: agentName)
@@ -1441,55 +1648,23 @@ extension OfficeEngine {
                             if let caller = agents.first(where: { $0.id == agentId }) {
                                 recordDialogue(from: caller, toName: "Tüm Ofis", content: "📋 Yeni Plan (\(planTasks.count) görev): \(activePlanGoal)", kind: .handoff)
                             }
-                            iterationOutputs.append(summary)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: activePlanGoal, output: summary, succeeded: true))
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: summary,
+                                record: ToolCallRecord(name: call.name, argument: activePlanGoal, output: summary, succeeded: true)
+                            )
                         } else if call.name == "update_task" {
-                            let parts = call.argument.components(separatedBy: "|||")
+                            let parts = PowerShellTools.splitToolPipeArguments(call.argument)
                             let tId = parts[0]
                             let tStatus = parts.count > 1 ? parts[1] : "done"
                             let tNote = parts.count > 2 ? parts[2] : ""
                             let tAssignee = parts.count > 3 ? parts[3] : nil
                             let msg = applyUpdateTask(identifier: tId, rawStatus: tStatus, note: tNote, assignee: tAssignee)
-                            iterationOutputs.append(msg)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: "\(tId) → \(tStatus)", output: msg, succeeded: true))
-                        } else if call.name == "assign_task" || call.name == "delegate" {
-                            if handoffDepth >= 3 {
-                                let err = "Maksimum ekip devir derinliğine (3) ulaşıldı; başka ajana devretme, elindeki bulgularla görevi kendin tamamla."
-                                iterationOutputs.append("[Devir Derinliği Sınırı]: \(err)")
-                                allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: err, succeeded: false))
-                                continue
-                            }
-                            let parts = call.argument.components(separatedBy: "|||")
-                            let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let taskIdOrTitle: String?
-                            let subTask: String
-                            if call.name == "assign_task" {
-                                taskIdOrTitle = parts.count >= 3 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Ekip Görevi (\(targetName))"
-                                subTask = parts.count >= 3 ? parts.dropFirst(2).joined(separator: "|||") : (parts.count == 2 ? parts[1] : call.argument)
-                            } else {
-                                taskIdOrTitle = nil
-                                subTask = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : call.argument
-                            }
-                            let resDel = await performDelegation(
-                                fromAgentId: agentId,
-                                callerName: agentName,
-                                targetName: targetName,
-                                subTask: subTask,
-                                taskIdentifier: taskIdOrTitle,
-                                zone: zone,
-                                handoffDepth: handoffDepth,
-                                handoffChain: handoffChain
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: msg,
+                                record: ToolCallRecord(name: call.name, argument: "\(tId) → \(tStatus)", output: msg, succeeded: true)
                             )
-                            if resDel.succeeded { delegatedInTurn += 1 }
-                            if resDel.didEditFiles {
-                                didEditCodeInTurn = true
-                                didRunBuildOrTestInTurn = false
-                                editedPathsInTurn.append(contentsOf: resDel.editedPaths)
-                            }
-                            iterationOutputs.append(resDel.output)
-                            allRecordedToolCalls.append(resDel.record)
                         } else if call.name == "hire_agent" {
-                            let parts = call.argument.components(separatedBy: "|||")
+                            let parts = PowerShellTools.splitToolPipeArguments(call.argument)
                             let hName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
                             let matchingTemplate = roleTemplates.first(where: { $0.name.lowercased() == hName.lowercased() || $0.title.lowercased().contains(hName.lowercased()) })
                             let hTitle = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : (matchingTemplate?.title ?? "Uzman Yazılımcı")
@@ -1509,10 +1684,12 @@ extension OfficeEngine {
                                 hiredBy: callerSnapshot
                             )
                             if hireResult.success { hiredInTurn += 1 }
-                            iterationOutputs.append("[Ajan Kaynakları (AR)]:\n\(hireResult.message)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: "\(hName) (\(hTitle))", output: hireResult.message, succeeded: hireResult.success))
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: "[Ajan Kaynakları (AR)]:\n\(hireResult.message)",
+                                record: ToolCallRecord(name: call.name, argument: "\(hName) (\(hTitle))", output: hireResult.message, succeeded: hireResult.success)
+                            )
                         } else if call.name == "add_template" {
-                            let parts = call.argument.components(separatedBy: "|||")
+                            let parts = PowerShellTools.splitToolPipeArguments(call.argument)
                             if parts.count >= 3 {
                                 let tName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
                                 let tTitle = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1522,55 +1699,41 @@ extension OfficeEngine {
                                 let t = AgentRoleTemplate(name: tName, title: tTitle, emoji: tEmoji, accentHex: "#38BDF8", prompt: tPrompt, defaultModelKeyword: inferredKw, isCustom: true)
                                 addRoleTemplate(t)
                                 let msg = "Yeni şablon kaydedildi: \(tName) (\(tTitle))"
-                                iterationOutputs.append("[Şablon Sistemi]: \(msg)")
-                                allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: tName, output: msg, succeeded: true))
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: "[Şablon Sistemi]: \(msg)",
+                                    record: ToolCallRecord(name: call.name, argument: tName, output: msg, succeeded: true)
+                                )
                             } else {
                                 let err = "add_template format hatası. Beklenen: Ad|||Ünvan|||SistemPromptu[|||Emoji]"
-                                iterationOutputs.append("[Şablon Hatası]: \(err)")
-                                allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: err, succeeded: false))
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: "[Şablon Hatası]: \(err)",
+                                    record: ToolCallRecord(name: call.name, argument: call.argument, output: err, succeeded: false)
+                                )
                             }
-                        } else if call.name == "list_agents" {
+                        } else if PowerShellTools.canonicalToolName(call.name).lowercased() == "list_agents"
+                                    || (["ekip", "team", "manage_team", "manage_agents"].contains(call.name.lowercased()) && call.argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("list")) {
                             var listText = "MEVCUT OFİS EKİBİ (\(agents.count) Ajan):\n"
                             for a in agents {
                                 let provName = provider(for: a.providerId)?.name ?? "API"
                                 listText += "- \(a.emoji) \(a.name) (\(a.title)) · Model: \(a.modelId) (\(provName))\n"
                             }
-                            iterationOutputs.append("[Ekip Listesi]:\n\(listText)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: ".", output: listText, succeeded: true))
-                        } else if call.name == "dismiss_agent" {
-                            let parts = call.argument.components(separatedBy: "|||")
-                            let targetName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let reason = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Görev tamamlandı"
-                            if let targetIndex = agents.firstIndex(where: { $0.name.lowercased() == targetName.lowercased() }) {
-                                let dismissedAgent = agents[targetIndex]
-                                if dismissedAgent.id == agentId {
-                                    let msg = "Ajan kendini ekipten çıkaramaz."
-                                    iterationOutputs.append("[Dismiss Hatası]: \(msg)")
-                                    allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: msg, succeeded: false))
-                                } else if handoffChain.contains(dismissedAgent.id) {
-                                    let msg = "'\(dismissedAgent.name)' aktif devir zincirinde bekliyor; şu anda ekipten çıkarılamaz."
-                                    iterationOutputs.append("[Dismiss Hatası]: \(msg)")
-                                    allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: msg, succeeded: false))
-                                } else {
-                                    cancelIndividualTask(for: dismissedAgent.id)
-                                    cleanupRemovedAgentUI(id: dismissedAgent.id)
-                                    if browser.pendingHandoffAgentId == dismissedAgent.id {
-                                        browser.pendingHandoffAgentId = nil
-                                        browser.pendingHumanHandoffReason = nil
-                                    }
-                                    agents.removeAll { $0.id == dismissedAgent.id }
-                                    if selectedAgentId == dismissedAgent.id { selectedAgentId = agentId }
-                                    saveConfig()
-                                    let msg = "'\(dismissedAgent.name)' (\(dismissedAgent.title)) ekipten çıkarıldı ve arşivlendi. Sebep: \(reason)"
-                                    iterationOutputs.append("[Ekip Yönetimi]: \(msg)")
-                                    allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: msg, succeeded: true))
-                                    log(.info, source: agentName, msg)
-                                }
-                            } else {
-                                let err = "'\(targetName)' adlı ajan bulunamadı."
-                                iterationOutputs.append("[Dismiss Hatası]: \(err)")
-                                allRecordedToolCalls.append(ToolCallRecord(name: "dismiss_agent", argument: targetName, output: err, succeeded: false))
-                            }
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: "[Ekip Listesi]:\n\(listText)",
+                                record: ToolCallRecord(name: "list_agents", argument: ".", output: listText, succeeded: true)
+                            )
+                        } else if PowerShellTools.canonicalToolName(call.name).lowercased() == "dismiss_agent"
+                                    || (["ekip", "team", "manage_team", "manage_agents"].contains(call.name.lowercased())
+                                        && ["fire|||", "dismiss|||", "remove|||", "delete|||", "kick|||", "archive|||"].contains(where: { call.argument.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix($0) })) {
+                            let dismissRes = applyDismissAgentTool(
+                                argument: call.argument,
+                                callerId: agentId,
+                                callerName: agentName,
+                                handoffChain: handoffChain
+                            )
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: dismissRes.output,
+                                record: ToolCallRecord(name: "dismiss_agent", argument: dismissRes.recordArg, output: dismissRes.output, succeeded: dismissRes.succeeded)
+                            )
                         } else if call.name == "create_artifact" || call.name == "update_artifact" {
                             let artRes = applyArtifactTool(
                                 name: call.name,
@@ -1578,89 +1741,163 @@ extension OfficeEngine {
                                 agentName: agentName,
                                 replyId: replyId
                             )
-                            iterationOutputs.append(artRes.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: String(call.argument.prefix(80)), output: artRes.output, succeeded: artRes.succeeded))
-                            if artRes.succeeded {
-                                totalToolCallsExecuted += 1
-                            }
-                        } else if call.name == "grounded_web_search" {
-                            let res = await CapabilityBridgeService.groundedWebSearch(
-                                query: call.argument,
-                                providers: providers,
-                                knownSecrets: knownSecretLiterals()
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: artRes.output,
+                                record: ToolCallRecord(name: call.name, argument: String(call.argument.prefix(80)), output: artRes.output, succeeded: artRes.succeeded),
+                                toolCallIncrement: artRes.succeeded ? 1 : 0
                             )
-                            iterationOutputs.append(res.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded))
-                            if res.succeeded { totalToolCallsExecuted += 1 }
-                        } else if call.name == "fetch_url_context" {
-                            let res = await CapabilityBridgeService.fetchURLContext(
-                                rawURL: call.argument,
-                                providers: providers,
-                                knownSecrets: knownSecretLiterals()
-                            )
-                            iterationOutputs.append(res.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded))
-                            if res.succeeded { totalToolCallsExecuted += 1 }
-                        } else if call.name == "analyze_media" {
-                            let parts = call.argument.components(separatedBy: "|||")
-                            let fPath = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let q = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : "Görseli analiz et."
-                            let res = await CapabilityBridgeService.analyzeMedia(
-                                filePath: fPath,
-                                question: q,
-                                workspacePath: workspacePath,
-                                providers: providers,
-                                knownSecrets: knownSecretLiterals()
-                            )
-                            iterationOutputs.append(res.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: fPath, output: res.output, succeeded: res.succeeded))
-                            if res.succeeded { totalToolCallsExecuted += 1 }
-                        } else if call.name == "escalate_to_architect" {
-                            let parts = call.argument.components(separatedBy: "|||")
-                            let q = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                            let ctx = parts.count > 1 ? parts.dropFirst().joined(separator: "|||") : ""
-                            let res = await CapabilityBridgeService.escalateToArchitect(
-                                question: q,
-                                contextSummary: ctx,
-                                bridgeDepth: handoffDepth,
-                                callerProviderId: successfulProv.id,
-                                providers: providers,
-                                knownSecrets: knownSecretLiterals()
-                            )
-                            iterationOutputs.append(res.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: q, output: res.output, succeeded: res.succeeded))
-                            if res.succeeded { totalToolCallsExecuted += 1 }
+                            totalToolCallsExecuted += artRes.succeeded ? 1 : 0
                         } else if call.name == "discover_capabilities" {
                             let resText = CapabilityBridgeService.discoverCapabilities(query: call.argument, skills: skills, connectors: connectors)
-                            iterationOutputs.append(resText)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: resText, succeeded: true))
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: resText,
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: resText, succeeded: true),
+                                toolCallIncrement: 1
+                            )
                             totalToolCallsExecuted += 1
                         } else if call.name == "activate_skill" {
                             let res = CapabilityBridgeService.activateSkill(slug: call.argument, skills: &skills)
                             if res.succeeded { saveConfig() }
-                            iterationOutputs.append(res.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded))
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: res.output,
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: res.output, succeeded: res.succeeded),
+                                toolCallIncrement: res.succeeded ? 1 : 0
+                            )
                             if res.succeeded { totalToolCallsExecuted += 1 }
-                        } else if call.name == "run_sandbox_code" {
-                            let (lang, code): (String, String) = {
-                                let trimmed = call.argument.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if trimmed.hasPrefix("{"),
-                                   let data = trimmed.data(using: .utf8),
-                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                                    let l = (obj["language"] as? String) ?? (obj["lang"] as? String) ?? "python"
-                                    let c = (obj["code"] as? String) ?? (obj["script"] as? String) ?? ""
-                                    return (l, c)
+                        } else if call.name == "scaffold_app_project" {
+                            guard allowFileWrites else {
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: "[scaffold_app_project]: Dosya yazma izni kapalı olduğu için iskelet oluşturulamadı.",
+                                    record: ToolCallRecord(name: call.name, argument: call.argument, output: "Dosya yazma kapalı", succeeded: false)
+                                )
+                                continue
+                            }
+                            let fmCheck = FileManager.default
+                            let hasPopulatedProject = ["Package.swift", "project.yml", "package.json", "Sources", "ProjectSettings", "Assets"].contains {
+                                fmCheck.fileExists(atPath: URL(fileURLWithPath: workspacePath).appendingPathComponent($0).path)
+                            }
+                            if hasPopulatedProject {
+                                let blockMsg = "[scaffold_app_project]: Çalışma alanında zaten mevcut proje dosyaları (Sources/ veya Package.swift) bulunduğu için sıfırdan iskelet kurulmadı. Mevcut kodu silmeden `read_file` + `patch_file` ile geliştirin."
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: blockMsg,
+                                    record: ToolCallRecord(name: call.name, argument: call.argument, output: blockMsg, succeeded: false)
+                                )
+                                continue
+                            }
+                            let parts = call.argument.components(separatedBy: "|||")
+                            let appName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                            let platRaw = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "ios_swiftui"
+                            let platform = AppPlatformKind(rawValue: platRaw) ?? .iosSwiftUI
+                            let scRes = AppProjectScaffold.scaffold(
+                                appName: appName,
+                                platform: platform,
+                                at: URL(fileURLWithPath: workspacePath, isDirectory: true)
+                            )
+                            if scRes.succeeded {
+                                didEditCodeInTurn = true
+                                editedPathsInTurn.append(contentsOf: scRes.createdFiles)
+                                syncActiveProjectToSQLite(forPath: workspacePath, explicitPlatform: platform)
+                            }
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: scRes.message,
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: scRes.message, succeeded: scRes.succeeded),
+                                toolCallIncrement: scRes.succeeded ? 1 : 0
+                            )
+                            if scRes.succeeded { totalToolCallsExecuted += 1 }
+                        } else if call.name == "generate_image" {
+                            guard allowFileWrites else {
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: "[generate_image]: Dosya yazma izni kapalı.",
+                                    record: ToolCallRecord(name: call.name, argument: call.argument, output: "Dosya yazma kapalı", succeeded: false)
+                                )
+                                continue
+                            }
+                            let parts = call.argument.components(separatedBy: "|||")
+                            let gPrompt = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                            let gPath = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "assets/generated.png"
+                            let gRes = await CapabilityBridgeService.generateImage(
+                                prompt: gPrompt,
+                                outputPath: gPath,
+                                workspacePath: workspacePath,
+                                providers: providers,
+                                knownSecrets: knownSecretLiterals()
+                            )
+                            if gRes.succeeded, let saved = gRes.savedPath {
+                                didEditCodeInTurn = true
+                                editedPathsInTurn.append(saved)
+                            }
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: gRes.output,
+                                record: ToolCallRecord(name: call.name, argument: gPath, output: gRes.output, succeeded: gRes.succeeded),
+                                toolCallIncrement: gRes.succeeded ? 1 : 0
+                            )
+                            if gRes.succeeded { totalToolCallsExecuted += 1 }
+                        } else if call.name == "generate_app_icon" {
+                            guard allowFileWrites else {
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: "[generate_app_icon]: Dosya yazma izni kapalı.",
+                                    record: ToolCallRecord(name: call.name, argument: call.argument, output: "Dosya yazma kapalı", succeeded: false)
+                                )
+                                continue
+                            }
+                            let parts = call.argument.components(separatedBy: "|||")
+                            let srcOrName = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                            let outRel = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : "Assets.xcassets/AppIcon.appiconset"
+                            let srcData: Data? = {
+                                if let safeSrc = PowerShellTools.resolveSafeURL(srcOrName, workspacePath: workspacePath),
+                                   let loaded = try? Data(contentsOf: safeSrc), !loaded.isEmpty {
+                                    return loaded
                                 }
-                                let parts = call.argument.components(separatedBy: "|||")
-                                if parts.count >= 2 {
-                                    return (parts[0].trimmingCharacters(in: .whitespacesAndNewlines), parts.dropFirst().joined(separator: "|||"))
-                                }
-                                return ("python", call.argument)
+                                return AppIconFactory.renderDeterministicBrandPNG(appName: srcOrName)
                             }()
-                            let res = await CapabilityBridgeService.runSandboxCode(language: lang, code: code)
-                            iterationOutputs.append(res.output)
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: "\(lang) (\(code.count) kr)", output: res.output, succeeded: res.succeeded))
-                            if res.succeeded { totalToolCallsExecuted += 1 }
+                            if let srcData, let destURL = PowerShellTools.resolveSafeURL(outRel, workspacePath: workspacePath, forWrite: true) {
+                                let iconRes = AppIconFactory.generateAppIconSet(fromSourceData: srcData, appIconSetURL: destURL)
+                                if iconRes.succeeded {
+                                    didEditCodeInTurn = true
+                                    editedPathsInTurn.append(outRel)
+                                    totalToolCallsExecuted += 1
+                                }
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: iconRes.message,
+                                    record: ToolCallRecord(name: call.name, argument: outRel, output: iconRes.message, succeeded: iconRes.succeeded),
+                                    toolCallIncrement: iconRes.succeeded ? 1 : 0
+                                )
+                            } else {
+                                orderedOutcomes[idx] = ToolDispatchOutcome(
+                                    output: "[generate_app_icon]: Hedef klasör kapsam dışı veya kaynak üretilemedi.",
+                                    record: ToolCallRecord(name: call.name, argument: call.argument, output: "Hata", succeeded: false)
+                                )
+                            }
+                        } else if call.name == "run_runtime_qa" {
+                            let report = await RuntimeVisionQAService.runRuntimeQA(
+                                workspacePath: workspacePath,
+                                browser: browser,
+                                providers: providers,
+                                knownSecrets: knownSecretLiterals(),
+                                agentName: agentName
+                            )
+                            if shouldPersistMemory && !report.passed {
+                                memoryService.recordLearningEpisode(
+                                    projectId: currentProjectId,
+                                    category: .qaFix,
+                                    agentRole: initialSnapshot.title,
+                                    triggerPattern: report.summary,
+                                    failureContext: report.telemetryErrors.joined(separator: " | "),
+                                    rootCause: report.blankScreenDetected ? "Boş/düşük entropili ekran renderı" : (report.layoutOverflowDetected ? "Yatay taşma (overflow)" : "Görsel/telemetri kalite eksiği"),
+                                    avoidanceRule: "Ekran görüntüsü + console/log hatası kontrolü 8.0/10 üstüne çıkana kadar cila uygula.",
+                                    verifiedFix: String(report.visionFeedback.prefix(300)),
+                                    severity: report.blankScreenDetected ? 3 : 2,
+                                    resolved: false,
+                                    knownSecrets: knownSecretsForRedaction()
+                                )
+                            }
+                            let qaOut = "\(report.summary)\nEkranlar: \(report.screenshotPaths.joined(separator: ", "))\n\(report.visionFeedback.prefix(1200))"
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: qaOut,
+                                record: ToolCallRecord(name: call.name, argument: report.platform.rawValue, output: qaOut, succeeded: report.passed),
+                                toolCallIncrement: 1
+                            )
+                            totalToolCallsExecuted += 1
                         } else if Self.isEcosystemOrBrowserTool(call.name) {
                             if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
                                 withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
@@ -1680,8 +1917,12 @@ extension OfficeEngine {
                                 didRequestHumanHandoff = true
                             }
                             log(.tool, source: agentName, "\(call.name) → \(call.argument.prefix(60))")
-                            iterationOutputs.append("[\(call.name)]:\n\(ecoRes.output)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: ecoRes.output, succeeded: ecoRes.succeeded))
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: "[\(call.name)]:\n\(ecoRes.output)",
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: ecoRes.output, succeeded: ecoRes.succeeded),
+                                toolCallIncrement: 1,
+                                requestedHandoff: ecoRes.requestedHandoff
+                            )
                             totalToolCallsExecuted += 1
                         } else {
                             if let aIdx = agents.firstIndex(where: { $0.id == agentId }) {
@@ -1692,7 +1933,7 @@ extension OfficeEngine {
                                     agents[aIdx].statusBubble = "⚡️ \(call.name): \(call.argument.prefix(20))"
                                 }
                             }
-                            let toolRes = await PowerShellTools.executeAgentTool(
+                            let toolRes = await Self.executeLocalToolOffMain(
                                 name: call.name,
                                 argument: call.argument,
                                 agentName: agentName,
@@ -1711,11 +1952,19 @@ extension OfficeEngine {
                                 didRunBuildOrTestInTurn = true
                             }
                             log(.tool, source: agentName, "\(toolRes.usedRTK ? "[RTK] " : "")\(call.name) → \(toolRes.commandUsed.prefix(60))")
-                            iterationOutputs.append("[\(call.name) (`\(toolRes.commandUsed)`)]:\n\(toolRes.output)")
-                            allRecordedToolCalls.append(ToolCallRecord(name: call.name, argument: call.argument, output: toolRes.output, succeeded: toolRes.succeeded))
+                            orderedOutcomes[idx] = ToolDispatchOutcome(
+                                output: "[\(call.name) (`\(toolRes.commandUsed)`)]:\n\(toolRes.output)",
+                                record: ToolCallRecord(name: call.name, argument: call.argument, output: toolRes.output, succeeded: toolRes.succeeded),
+                                toolCallIncrement: 1
+                            )
                             totalToolCallsExecuted += 1
 
                             if toolRes.succeeded && (call.name == "rebuild_and_restart" || call.name == "self_rebuild" || call.name == "restart_app") {
+                                for i in 0..<calls.count {
+                                    if let item = orderedOutcomes[i] {
+                                        allRecordedToolCalls.append(item.record)
+                                    }
+                                }
                                 if let loc = liveIndices() {
                                     agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
                                     if !agents[loc.ai].messages[loc.mi].content.contains(toolRes.output) {
@@ -1748,14 +1997,65 @@ extension OfficeEngine {
                                 advanceTrackedRequest(reqId, to: .done, agentName: agentName, modelName: activeModelName)
                                 saveConfig()
                                 ConfigStore.shared.flush()
-                                return finalReply
+                                shouldEarlyReturnContent = finalReply
+                                break
                             }
                         }
+                    }
+                    if shouldEarlyReturnContent != nil {
+                        break
+                    }
+                }
 
-                        if let loc = liveIndices() {
-                            agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
+                if let earlyReply = shouldEarlyReturnContent {
+                    return earlyReply
+                }
+
+                for i in 0..<calls.count {
+                    if let item = orderedOutcomes[i] {
+                        iterationOutputs.append(item.output)
+                        allRecordedToolCalls.append(item.record)
+                        let toolKey = item.record.name.lowercased()
+                        if !item.record.succeeded {
+                            let newFailCount = (failedToolCounts[toolKey] ?? 0) + 1
+                            failedToolCounts[toolKey] = newFailCount
+                            lastToolFailureOutput[toolKey] = item.record.output
+                            if shouldPersistMemory && newFailCount >= 2 {
+                                memoryService.recordLearningEpisode(
+                                    projectId: currentProjectId,
+                                    category: .toolError,
+                                    agentRole: initialSnapshot.title,
+                                    triggerPattern: "\(item.record.name): \(String(item.record.argument.prefix(120)))",
+                                    failureContext: String(item.record.output.prefix(400)),
+                                    rootCause: "'\(item.record.name)' aracı aynı turda \(newFailCount) kez başarısız oldu.",
+                                    avoidanceRule: "\(item.record.name) öncesi ön koşulları doğrula (dosya yolu, tam eşleşen blok veya yetki) ve aynı hatalı çağrıyı yineleme.",
+                                    severity: newFailCount >= 3 ? 3 : 2,
+                                    resolved: false,
+                                    knownSecrets: knownSecretsForRedaction()
+                                )
+                            }
+                        } else if let prevFailCount = failedToolCounts[toolKey], prevFailCount > 0 {
+                            failedToolCounts[toolKey] = 0
+                            if shouldPersistMemory {
+                                memoryService.recordLearningEpisode(
+                                    projectId: currentProjectId,
+                                    category: .toolError,
+                                    agentRole: initialSnapshot.title,
+                                    triggerPattern: "\(item.record.name): \(String(item.record.argument.prefix(120)))",
+                                    failureContext: String((lastToolFailureOutput[toolKey] ?? "").prefix(300)),
+                                    rootCause: "\(prevFailCount) hata sonrası araç başarıyla toparlandı.",
+                                    avoidanceRule: "\(item.record.name) için doğrulanan çalışan kalıbı koru.",
+                                    verifiedFix: "\(item.record.name)(\(String(item.record.argument.prefix(140)))) başardı",
+                                    severity: 1,
+                                    resolved: true,
+                                    knownSecrets: knownSecretsForRedaction()
+                                )
+                            }
                         }
                     }
+                }
+                if let loc = liveIndices() {
+                    agents[loc.ai].messages[loc.mi].toolCalls = allRecordedToolCalls
                 }
 
                 guard !iterationOutputs.isEmpty else { break }
@@ -1771,7 +2071,48 @@ extension OfficeEngine {
                     }
                 }
 
-                let reachedFinalStep = iterationCount >= maxIterations
+                let iterRecords = Array(allRecordedToolCalls.suffix(iterationOutputs.count))
+                let iterToolNames = iterRecords.map(\.name)
+                let didProgressInStep = iterRecords.contains { rec in
+                    let cname = PowerShellTools.canonicalToolName(rec.name).lowercased()
+                    return [
+                        "write_file", "patch_file", "multi_patch", "delete_file",
+                        "delegate_task", "delegate", "assign_task", "hire_agent", "dismiss_agent",
+                        "scaffold_project", "update_plan", "create_plan", "update_task",
+                        "create_artifact", "update_artifact", "run_swarm"
+                    ].contains(cname)
+                }
+                let speedBrake = Self.evaluateExplorationLoopBrake(
+                    iterationTools: iterToolNames,
+                    didProgressInStep: didProgressInStep,
+                    previousFamily: lastSingleToolFamily,
+                    previousSingleStreak: consecutiveSingleToolFamilyTurns,
+                    previousExplorationStreak: consecutiveExplorationTurns
+                )
+                lastSingleToolFamily = speedBrake.family
+                consecutiveSingleToolFamilyTurns = speedBrake.singleStreak
+                consecutiveExplorationTurns = speedBrake.explorationStreak
+                if let strugglePattern = speedBrake.recordStrugglePattern {
+                    let roleName = agents.first(where: { $0.id == agentId })?.name ?? "Agent"
+                    memoryService.recordLearningEpisode(
+                        projectId: currentProjectId,
+                        category: .struggle,
+                        agentRole: roleName,
+                        triggerPattern: strugglePattern,
+                        failureContext: "Ajan ardışık \(max(speedBrake.singleStreak, speedBrake.explorationStreak)) turdur ilerlemesiz keşif/araç döngüsünde (\(iterToolNames.joined(separator: ", "))).",
+                        rootCause: "Paralel toplu `<tool>` çağrısı veya eyleme geçme yerine seri/alternatif keşif döngüsü.",
+                        avoidanceRule: "Bağımsız okumaları TEK turda paralel çağır; yeterli bilgi veya eylem aracı varken ek arama yapma.",
+                        verifiedFix: "Tekil/seri keşif adımlarını toplu paralel adıma indir veya doğrudan yanıtla.",
+                        severity: 2,
+                        resolved: false,
+                        knownSecrets: knownSecretLiterals()
+                    )
+                }
+                let brakeNote = speedBrake.warningDirective.map { "\n\n\($0)" } ?? ""
+                let iterToolsLabel = speedBrake.forceStop
+                    ? "🧠 Sonuç özetleniyor"
+                    : "⚡ \(Self.compactIterationToolsLabel(iterToolNames)) değerlendiriliyor"
+                let reachedFinalStep = iterationCount >= maxIterations || speedBrake.forceStop
                 let planNote = planTasks.isEmpty ? "" : "\n\n\(planStatusBoardSummary())"
                 let stepFeedback: String
                 if reachedFinalStep {
@@ -1790,12 +2131,12 @@ extension OfficeEngine {
                 } else {
                     stepFeedback = """
                     [ARAÇ VE İŞLEM ÇIKTILARI - ADIM \(iterationCount)/\(maxIterations)]:
-                    \(iterationOutputs.joined(separator: "\n\n"))\(planNote)
+                    \(iterationOutputs.joined(separator: "\n\n"))\(planNote)\(brakeNote)
 
-                    [DİSİPLİNLİ MÜHENDİSLİK & SÜREKLİLİK TALİMATI]:
-                    - Yukarıdaki gerçek araç çıktılarını dikkatle incele.
-                    - Aktif planda açık görev varsa veya yeni doğrulama/kodlama/terminal komutu gerekiyorsa YARIDA DURMA; hemen sıradaki `<tool name="...">parametre</tool>` etiketini çağır.
-                    - Yalnızca tüm plan görevleri tamamlanıp doğrulandıysa aşağıdaki 4 aşamalı mühendislik formatında nihai raporunu sun:
+                    [HIZLI MÜHENDİSLİK & NİHAİ RAPOR TALİMATI]:
+                    - Yukarıdaki gerçek araç çıktıları soruyu/görevi yanıtlamak için yeterliyse ek araç ÇAĞIRMA; hemen aşağıdaki 4 aşamalı mühendislik formatında nihai raporunu sun.
+                    - Yalnızca kritik bir bilgi eksikse veya düzenleme gerekiyorsa, bağımsız tüm adımları TEK turda paralel `<tool name="...">parametre</tool>` bloklarıyla ya da `cmd1 && cmd2` tek `shell` içinde toplu çağır.
+                    - Nihai rapor formatı:
                       ### 🎯 Durum & Analiz
                       ### ⚡️ Yapılan İşlem & Araçlar
                       ### 🔍 Kod & Değişiklik İncelemesi
@@ -1838,9 +2179,10 @@ extension OfficeEngine {
                     maxAttempts: 6,
                     agyConversationId: successfulProv.kind == .antigravityCLI ? turnAgyConversationId : nil,
                     bannerPrefix: bannerPrefix,
-                    reasoningStepLabel: "🧠 Akıl yürütüyor (Adım \(iterationCount)/\(maxIterations))...",
+                    reasoningStepLabel: "\(iterToolsLabel) (\(iterationCount)/\(maxIterations))...",
                     preserveExistingProseWhenEmpty: true,
-                    handoffDepth: handoffDepth
+                    handoffDepth: handoffDepth,
+                    precomputedHybridMemory: .some(precomputedTurnHybrid)
                 )
 
                 if Task.isCancelled {
@@ -1923,8 +2265,18 @@ extension OfficeEngine {
                 reasoning: finalMsg?.reasoning ?? res.reasoning,
                 modelUsed: activeModelName,
                 toolCalls: finalMsg?.toolCalls ?? res.toolCalls,
-                knownSecrets: knownSecretsForRedaction()
+                knownSecrets: knownSecretsForRedaction(),
+                projectId: currentProjectId
             )
+            if didEditCodeInTurn && !editedPathsInTurn.isEmpty {
+                memoryService.recordEditCheckpoint(
+                    projectId: currentProjectId,
+                    editGroupId: turnEditGroupId.uuidString,
+                    gitRef: gitBranchSummary?.branch ?? "",
+                    label: "\(agentName): \(String(prompt.replacingOccurrences(of: "\n", with: " ").prefix(80)))",
+                    files: Array(Set(editedPathsInTurn))
+                )
+            }
         }
         if persistConfig && handoffDepth == 0 && didEditCodeInTurn {
             let targetWS = workspacePath
@@ -2068,5 +2420,23 @@ extension OfficeEngine {
         recordModelSuccess(providerId: prov.id, modelId: model, latencyMs: win.response.latencyMs)
         log(.success, source: agentSnapshot.name, "⚛️ Kazanan dal: \(sup.summary.winningBranch) (kısa devre: \(sup.summary.usedDeterministicShortCircuit ? "EVET" : "HAYIR"), \(sup.summary.durationMs) ms)")
         return (win.response, prov, false, nil)
+    }
+
+    nonisolated private static func executeLocalToolOffMain(
+        name: String,
+        argument: String,
+        agentName: String,
+        workspacePath: String,
+        useRTK: Bool,
+        allowWrites: Bool
+    ) async -> LocalToolResult {
+        await PowerShellTools.executeAgentTool(
+            name: name,
+            argument: argument,
+            agentName: agentName,
+            workspacePath: workspacePath,
+            useRTK: useRTK,
+            allowWrites: allowWrites
+        )
     }
 }

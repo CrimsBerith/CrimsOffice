@@ -75,6 +75,14 @@ struct CommandPaletteView: View {
             badge: "EYLEM",
             tintHex: "#06B6D4"
         ))
+        items.append(CommandPaletteItem(
+            id: "act:fresh",
+            title: "Yeni Temiz Oturum Başlat (Fresh)",
+            subtitle: "Sohbet, görev ve yama geçmişini sıfırla (API anahtarları ve SQLite bilgi tabanı korunur)",
+            systemImage: "arrow.counterclockwise",
+            badge: "TEMİZLE",
+            tintHex: "#F43F5E"
+        ))
         if let sprint = engine.activeSprintSession, sprint.status == .paused || sprint.status == .failed {
             items.append(CommandPaletteItem(
                 id: "act:resume-sprint",
@@ -249,6 +257,9 @@ struct CommandPaletteView: View {
                 await engine.scheduleGraphifyAutoIndexIfNeeded(for: ws, incremental: true)
             }
             selectedSection = .powerTools
+        } else if item.id == "act:fresh" {
+            engine.startFreshSession()
+            selectedSection = .office
         } else if item.id == "act:resume-sprint" {
             engine.resumeAutonomousSprint()
             selectedSection = .evolution

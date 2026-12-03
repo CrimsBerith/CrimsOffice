@@ -75,6 +75,19 @@ class RetrievalBridgeTests(unittest.TestCase):
             else:
                 os.environ["RETRIEVAL_AUTH_TOKEN"] = prev
 
+    def test_rerank_prioritizes_relevant_turkish_software_doc(self) -> None:
+        engine = retrieval_bridge.LazyRetrievalEngine()
+        rr = engine.rerank(
+            "uygulamayı geliştirirken dosya silme koruması",
+            [
+                "hava durumu yarın İstanbul için güneşli",
+                "uygulamayı geliştirirken mevcut dosyaları asla silme, cerrahi patch_file kullan",
+                "SQLite FTS5 unicode61 remove_diacritics 2 Türkçe eşleşme",
+            ],
+            top_k=3,
+        )
+        self.assertEqual(rr["results"][0]["index"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

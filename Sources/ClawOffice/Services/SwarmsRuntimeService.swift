@@ -321,7 +321,7 @@ enum SwarmsRuntimeError: LocalizedError {
 enum SwarmsRuntimeService {
     static let defaultBaseURL = "http://127.0.0.1:8765"
     static let launchAgentLabel = "com.clawoffice.swarms"
-    static let expectedBridgeVersion = "2026.11.30.2"
+    static let expectedBridgeVersion = "2026.12.03.1"
 
     private static let healthSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -519,6 +519,10 @@ enum SwarmsRuntimeService {
             let lOnline = providerStatuses[lhs.id]?.isOnline != false && !isProviderCooled(lhs.id)
             let rOnline = providerStatuses[rhs.id]?.isOnline != false && !isProviderCooled(rhs.id)
             if lOnline != rOnline { return lOnline }
+            // Prefer fast HTTP API providers over CLI subprocesses inside multi-agent swarms to avoid 429 quota saturation & spawn latency
+            let lIsCLI = lhs.kind == .antigravityCLI
+            let rIsCLI = rhs.kind == .antigravityCLI
+            if lIsCLI != rIsCLI { return !lIsCLI }
             let lLat = providerStatuses[lhs.id]?.latencyMs ?? 500
             let rLat = providerStatuses[rhs.id]?.latencyMs ?? 500
             if lLat != rLat { return lLat < rLat }
@@ -551,8 +555,10 @@ enum SwarmsRuntimeService {
                 primary = assigned ?? providers.first ?? APIProviderConfig.defaultProviders().first(where: { $0.kind == .evren }) ?? APIProviderConfig(name: "EVREN (SAYZEK)", kind: .evren, baseURL: "https://evren-llmapi.ssyz.org.tr/v1")
             }
 
-            // Avoid stacking >= 2/3 simultaneous swarm agents on EVREN or Antigravity CLI when another healthy provider has capacity
-            if (primary.kind == .evren || primary.kind == .antigravityCLI),
+            // Only `.auto` proactively relocates an agent away from its configured provider/model due to concurrent in-flight load.
+            // `.locked` and `.lockedWithFallback` always stay on their selected model unless offline/cooled/unsupported.
+            if agent.modelSelectionMode == .auto,
+               (primary.kind == .evren || primary.kind == .antigravityCLI),
                assignedProvidersInBatch[primary.id, default: 0] >= 2,
                let altProvider = orderedProviders.first(where: {
                    $0.id != primary.id
@@ -563,13 +569,15 @@ enum SwarmsRuntimeService {
                 primary = altProvider
             }
 
-            // Skip fallback overrides/diversification when agent is locked
+            // Skip fallback overrides/diversification when agent is locked; for lockedWithFallback only substitute if cooled
             var resolvedModel = candidatePrimaryModel
             if resolvedModel.isEmpty || (agent.modelSelectionMode != .locked && !providerSupportsModel(primary, modelId: resolvedModel)) {
                 resolvedModel = primary.defaultModel.isEmpty ? (primary.uniqueModels.first ?? "deepseek-v4.1-flash") : primary.defaultModel
             }
-            let modelNeedsDiversification = agent.modelSelectionMode == .auto && assignedModelsInBatch.contains(resolvedModel.lowercased())
-            if agent.modelSelectionMode != .locked && (isModelCooled(primary.id, resolvedModel) || inFlight(primary.id, resolvedModel) > 0 || modelNeedsDiversification) {
+            let modelCooled = isModelCooled(primary.id, resolvedModel)
+            let autoShouldDiversify = agent.modelSelectionMode == .auto
+                && (inFlight(primary.id, resolvedModel) > 0 || assignedModelsInBatch.contains(resolvedModel.lowercased()))
+            if (agent.modelSelectionMode == .lockedWithFallback && modelCooled) || autoShouldDiversify {
                 let candidates = agent.fallbackModelIds + primary.uniqueModels.filter { ModelRouter.isChatCapableModel($0) }
                 if let idleUnique = candidates.first(where: { m in
                     providerSupportsModel(primary, modelId: m)
@@ -578,13 +586,12 @@ enum SwarmsRuntimeService {
                         && !assignedModelsInBatch.contains(m.lowercased())
                 }) {
                     resolvedModel = idleUnique
-                } else if isModelCooled(primary.id, resolvedModel) || inFlight(primary.id, resolvedModel) > 0,
-                          let idleFallback = candidates.first(where: { m in
+                } else if modelCooled || (agent.modelSelectionMode == .auto && inFlight(primary.id, resolvedModel) > 0),
+                          let healthyFallback = candidates.first(where: { m in
                               providerSupportsModel(primary, modelId: m)
                                   && !isModelCooled(primary.id, m)
-                                  && inFlight(primary.id, m) == 0
                           }) {
-                    resolvedModel = idleFallback
+                    resolvedModel = healthyFallback
                 }
             }
             assignedModelsInBatch.insert(resolvedModel.lowercased())
@@ -754,9 +761,9 @@ enum SwarmsRuntimeService {
             <key>WorkingDirectory</key>
             <string>\(paths.runtimeDir)</string>
             <key>RunAtLoad</key>
-            <true/>
+            <false/>
             <key>KeepAlive</key>
-            <true/>
+            <false/>
             <key>StandardOutPath</key>
             <string>\(logsDir)/swarms-daemon.log</string>
             <key>StandardErrorPath</key>
@@ -771,8 +778,14 @@ enum SwarmsRuntimeService {
                 <string>1</string>
                 <key>SWARMS_TELEMETRY_ENABLED</key>
                 <string>false</string>
+                <key>PYTHONWARNINGS</key>
+                <string>ignore::UserWarning:multiprocessing.resource_tracker</string>
                 <key>LITELLM_LOG</key>
                 <string>ERROR</string>
+                <key>LITELLM_LOCAL_MODEL_COST_MAP</key>
+                <string>True</string>
+                <key>XDG_CACHE_HOME</key>
+                <string>\(home)/.cache</string>
                 <key>SWARMS_AUTH_TOKEN</key>
                 <string>\(loadOrCreateAuthToken())</string>
                 <key>WORKSPACE_DIR</key>
@@ -852,15 +865,35 @@ enum SwarmsRuntimeService {
         try? fm.createDirectory(atPath: safeWs, withIntermediateDirectories: true)
         env["WORKSPACE_DIR"] = safeWs
         env["SWARMS_TELEMETRY_ENABLED"] = "false"
+        env["PYTHONWARNINGS"] = "ignore::UserWarning:multiprocessing.resource_tracker"
         env["LITELLM_LOG"] = "ERROR"
+        env["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        if (env["XDG_CACHE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            let xdgCache = "\(home)/.cache"
+            try? fm.createDirectory(atPath: xdgCache, withIntermediateDirectories: true)
+            env["XDG_CACHE_HOME"] = xdgCache
+        }
         env["SWARMS_AUTH_TOKEN"] = loadOrCreateAuthToken()
         env["SWARMS_WATCH_PPID"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["HOME"] = home
         p.environment = env
         p.standardInput = FileHandle.nullDevice
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
+        let logsDir = "\(home)/Library/Logs/ClawOffice"
+        try? fm.createDirectory(atPath: logsDir, withIntermediateDirectories: true)
+        let outURL = URL(fileURLWithPath: "\(logsDir)/swarms-daemon.log")
+        let errURL = URL(fileURLWithPath: "\(logsDir)/swarms-daemon-error.log")
+        if !fm.fileExists(atPath: outURL.path) { fm.createFile(atPath: outURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        if !fm.fileExists(atPath: errURL.path) { fm.createFile(atPath: errURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        if let outH = try? FileHandle(forWritingTo: outURL), let errH = try? FileHandle(forWritingTo: errURL) {
+            _ = try? outH.seekToEnd()
+            _ = try? errH.seekToEnd()
+            p.standardOutput = outH
+            p.standardError = errH
+        } else {
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+        }
         guard (try? p.run()) != nil else { return false }
         ProcessSupervisor.shared.register(
             pid: p.processIdentifier,
@@ -889,23 +922,7 @@ enum SwarmsRuntimeService {
     }
 
     private static func runPkill(arguments: [String]) async -> Int32 {
-        await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .utility).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-                proc.arguments = arguments
-                proc.standardInput = FileHandle.nullDevice
-                proc.standardOutput = FileHandle.nullDevice
-                proc.standardError = FileHandle.nullDevice
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                    cont.resume(returning: proc.terminationStatus)
-                } catch {
-                    cont.resume(returning: -1)
-                }
-            }
-        }
+        await runUtilityProcess(executablePath: "/usr/bin/pkill", arguments: arguments)
     }
 
     private static func cleanupStaleBridgeProcesses() async {
@@ -918,21 +935,56 @@ enum SwarmsRuntimeService {
     }
 
     private static func runLaunchctl(_ args: [String]) async -> Int32 {
+        await runUtilityProcess(executablePath: "/bin/launchctl", arguments: args)
+    }
+
+    /// Runs a short-lived system utility with a hard timeout so `withCheckedContinuation` cannot hang indefinitely.
+    private static func runUtilityProcess(
+        executablePath: String,
+        arguments: [String],
+        timeoutSeconds: TimeInterval = 10
+    ) async -> Int32 {
         await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .utility).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-                p.arguments = args
-                p.standardInput = FileHandle.nullDevice
-                p.standardOutput = FileHandle.nullDevice
-                p.standardError = FileHandle.nullDevice
-                do {
-                    try p.run()
-                    p.waitUntilExit()
-                    cont.resume(returning: p.terminationStatus)
-                } catch {
-                    cont.resume(returning: -1)
+            final class ResumeOnceBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var resumed = false
+                private let cont: CheckedContinuation<Int32, Never>
+
+                init(_ cont: CheckedContinuation<Int32, Never>) {
+                    self.cont = cont
                 }
+
+                func resume(_ status: Int32) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !resumed else { return }
+                    resumed = true
+                    cont.resume(returning: status)
+                }
+            }
+
+            let box = ResumeOnceBox(cont)
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: executablePath)
+            proc.arguments = arguments
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            proc.terminationHandler = { process in
+                box.resume(process.terminationStatus)
+            }
+
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds) {
+                if proc.isRunning {
+                    proc.terminate()
+                }
+                box.resume(-1)
+            }
+
+            do {
+                try proc.run()
+            } catch {
+                box.resume(-1)
             }
         }
     }

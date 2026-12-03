@@ -107,6 +107,9 @@ struct OpenClawControlCenterView: View {
     @State private var memorySearchHits: [MemorySearchHit] = []
     @State private var memoryDbStats = MemoryDatabaseStats(messageCount: 0, bugRecipeCount: 0, corpusChunkCount: 0, corpusRecipeCount: 0, dbSizeBytes: 0)
     @State private var bugRecipes: [BugRecipeRecord] = []
+    @State private var learningEpisodes: [LearningEpisodeRecord] = []
+    @State private var usageSummary: UsageLedgerSummary = .empty
+    @State private var scopeDbToActiveProject = true
 
     enum ControlSubTab: String, CaseIterable, Identifiable {
         case overview = "Gateway & Pipeline"
@@ -702,11 +705,20 @@ struct OpenClawControlCenterView: View {
                 }
             } else if selectedDbTable == "memory" {
                 VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("SQLite3 v5 İzolasyon & Gelişim Veritabanı")
+                            .font(.subheadline.bold())
+                        Spacer()
+                        Toggle("Sadece Aktif Proje", isOn: $scopeDbToActiveProject)
+                            .controlSize(.small)
+                            .onChange(of: scopeDbToActiveProject) { _, _ in refreshMemoryDatabaseView() }
+                    }
+
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 10)], spacing: 10) {
-                        kpiBox(title: "Bellek Mesajları", value: "\(memoryDbStats.messageCount)", subtitle: "FTS5 + Vektör", tint: .cyan, icon: "tray.full.fill")
-                        kpiBox(title: "Hata Reçeteleri", value: "\(memoryDbStats.bugRecipeCount)", subtitle: "Doğrulanmış", tint: .green, icon: "checkmark.shield.fill")
-                        kpiBox(title: "Corpus Parçaları", value: "\(memoryDbStats.corpusChunkCount)", subtitle: "+\(memoryDbStats.corpusRecipeCount) reçete", tint: .purple, icon: "books.vertical.fill")
-                        kpiBox(title: "SQLite Boyutu", value: ByteCountFormatter.string(fromByteCount: memoryDbStats.dbSizeBytes, countStyle: .file), subtitle: "WAL Modu", tint: .orange, icon: "externaldrive.fill")
+                        kpiBox(title: "Bellek Mesajları", value: "\(memoryDbStats.messageCount)", subtitle: "FTS5 + Proje İzole", tint: .cyan, icon: "tray.full.fill")
+                        kpiBox(title: "Gelişim Kuralları", value: "\(memoryDbStats.learningEpisodeCount)", subtitle: "+\(memoryDbStats.bugRecipeCount) reçete", tint: .orange, icon: "brain.fill")
+                        kpiBox(title: "Kullanım Defteri", value: "\(usageSummary.totalCalls) çağrı", subtitle: String(format: "%%%.0f ücretsiz · $%.4f", usageSummary.freeSharePercent, usageSummary.totalCostUSD), tint: .green, icon: "chart.bar.fill")
+                        kpiBox(title: "Corpus & Checkpoint", value: "\(memoryDbStats.corpusChunkCount)", subtitle: "\(memoryDbStats.projectCount) proje · \(memoryDbStats.checkpointCount) kayıt", tint: .purple, icon: "books.vertical.fill")
                     }
 
                     HStack(spacing: 8) {
@@ -745,6 +757,36 @@ struct OpenClawControlCenterView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .textSelection(.enabled)
+                                }
+                                .padding(10)
+                                .liquidGlassCard(cornerRadius: 12)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("SQLite Anti-Tekrar Dersleri (learning_episodes: \(learningEpisodes.count))")
+                            .font(.caption.bold()).foregroundStyle(.secondary)
+                        if learningEpisodes.isEmpty {
+                            Text("Henüz kaydedilmiş hata/zorlanma dersi yok.")
+                                .font(.caption).foregroundStyle(.secondary).padding(10)
+                        } else {
+                            ForEach(learningEpisodes.prefix(12)) { ep in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(ep.category.badgeLabel.uppercased())
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(ep.resolved ? .green : .orange)
+                                        Text(ep.avoidanceRule)
+                                            .font(.caption.bold())
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text("\(ep.repeatCount)x tekrar · \(ep.recalledCount)x hatırlandı")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text("Tetik: \(ep.triggerPattern)")
+                                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 .padding(10)
                                 .liquidGlassCard(cornerRadius: 12)
@@ -825,13 +867,18 @@ struct OpenClawControlCenterView: View {
 
     private func refreshMemoryDatabaseView() {
         let ws = engine.workspacePath
+        let pid: String? = scopeDbToActiveProject ? engine.currentProjectId : nil
         let svc = engine.memoryService
         Task.detached(priority: .utility) {
-            let s = svc.stats(workspacePath: ws)
-            let recipes = svc.fetchBugRecipes(verifiedOnly: true, limit: 25)
+            let s = svc.stats(workspacePath: ws, projectId: pid)
+            let recipes = svc.fetchBugRecipes(verifiedOnly: true, projectId: pid, limit: 25)
+            let episodes = svc.fetchLearningEpisodes(projectId: pid, unresolvedOnly: false, limit: 25)
+            let usage = svc.usageSummary(projectId: pid)
             await MainActor.run {
                 memoryDbStats = s
                 bugRecipes = recipes
+                learningEpisodes = episodes
+                usageSummary = usage
             }
         }
     }
@@ -843,9 +890,10 @@ struct OpenClawControlCenterView: View {
             return
         }
         let ws = engine.workspacePath
+        let pid: String? = scopeDbToActiveProject ? engine.currentProjectId : nil
         let svc = engine.memoryService
         Task.detached(priority: .utility) {
-            let hits = svc.searchMemory(query: q, agentId: nil, workspacePath: ws, limit: 12)
+            let hits = svc.searchMemory(query: q, agentId: nil, workspacePath: ws, projectId: pid, limit: 12)
             await MainActor.run {
                 memorySearchHits = hits
             }

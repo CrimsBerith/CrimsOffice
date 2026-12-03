@@ -3,7 +3,7 @@
   "total_tasks": 150,
   "passed": 150,
   "pass_rate": 1.0,
-  "duration_seconds": 18.18,
+  "duration_seconds": 18.2,
   "anti_contamination": {
     "checked": true,
     "overlap_count": 0,

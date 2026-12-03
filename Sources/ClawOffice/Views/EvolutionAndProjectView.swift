@@ -11,6 +11,8 @@ struct EvolutionAndProjectView: View {
     @State private var customBuildDraft = ""
     @State private var detectedBuildCommandText = "(Otomatik bulunamadı)"
     @State private var pendingAction: PendingEvolutionAction? = nil
+    @State private var learningEpisodes: [LearningEpisodeRecord] = []
+    @State private var scopeLessonsToProject = true
 
     private enum PendingEvolutionAction: Identifiable {
         case selfRebuild
@@ -305,6 +307,59 @@ struct EvolutionAndProjectView: View {
                                 .liquidGlassCard(cornerRadius: 12, tint: Color(hex: a.accentHex))
                             }
                         }
+
+                        Divider()
+
+                        HStack {
+                            Label("SQLite Kalıcı Gelişim & Tekrar Önleme Hafızası (\(learningEpisodes.count))", systemImage: "shield.lefthalf.filled")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Toggle("Sadece Aktif Proje", isOn: $scopeLessonsToProject)
+                                .controlSize(.mini)
+                                .onChange(of: scopeLessonsToProject) { _, _ in refreshLearningEpisodes() }
+                            Button {
+                                refreshLearningEpisodes()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if learningEpisodes.isEmpty {
+                            Text("Henüz araç/build hatası veya retrospektif dersi kaydedilmedi. Bir hata veya zorlanma yaşandığında kök neden ve tekrarlamama kuralı otomatik buraya işlenir.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(learningEpisodes.prefix(12)) { ep in
+                                let badgeColor: Color = ep.resolved ? .green : (ep.severity >= 3 ? .red : .orange)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(ep.resolved ? "ÇÖZÜLDÜ" : (ep.severity >= 3 ? "KRİTİK" : "AKTİF KURAL"))
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(badgeColor.opacity(0.18), in: Capsule())
+                                            .foregroundStyle(badgeColor)
+                                        Text(ep.category.badgeLabel)
+                                            .font(.caption2.bold())
+                                        if ep.repeatCount > 1 {
+                                            Text("\(ep.repeatCount)x tekrar")
+                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(.orange)
+                                        }
+                                        Spacer()
+                                        Text("🛡️ \(ep.recalledCount)x hatırlandı · \(ep.agentRole)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(ep.avoidanceRule)
+                                        .font(.caption)
+                                    Text("Tetikleyici: \(ep.triggerPattern)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(10)
+                                .liquidGlassCard(cornerRadius: 12, tint: badgeColor)
+                            }
+                        }
                     }
                     .padding(16)
                     .liquidGlassCard(cornerRadius: 18, tint: .indigo)
@@ -408,13 +463,16 @@ struct EvolutionAndProjectView: View {
         .onAppear {
             customBuildDraft = engine.customBuildCommand
             refreshDetectedBuildCommand()
+            refreshLearningEpisodes()
         }
         .onChange(of: engine.workspacePath) { _, _ in
             cachedDiffs.removeAll()
             refreshDetectedBuildCommand()
+            refreshLearningEpisodes()
         }
         .onChange(of: engine.workspaceRefreshNonce) { _, _ in
             cachedDiffs.removeAll()
+            refreshLearningEpisodes()
         }
         .onChange(of: engine.customBuildCommand) { _, newVal in
             if customBuildDraft != newVal {
@@ -566,6 +624,17 @@ struct EvolutionAndProjectView: View {
             buildOutput = "$ \(res.commandUsed)\n\n\(res.output)"
             engine.lastBuildVerification = (res.succeeded, res.succeeded ? "✅ `\(cmd)` geçti" : "⚠️ `\(cmd)` hata verdi")
             isTestingBuild = false
+        }
+    }
+
+    private func refreshLearningEpisodes() {
+        let svc = engine.memoryService
+        let pid: String? = scopeLessonsToProject ? engine.currentProjectId : nil
+        Task.detached(priority: .utility) {
+            let items = svc.fetchLearningEpisodes(projectId: pid, unresolvedOnly: false, limit: 25)
+            await MainActor.run {
+                learningEpisodes = items
+            }
         }
     }
 }

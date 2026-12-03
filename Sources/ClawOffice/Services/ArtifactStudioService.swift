@@ -711,3 +711,201 @@ enum ArtifactStudioService {
         return "\"\""
     }
 }
+
+// MARK: - Zero-Dependency CoreGraphics AppIcon & Web Brand Asset Factory
+
+enum AppIconFactory {
+    struct IconSpec {
+        let filename: String
+        let pixels: Int
+        let idiom: String
+        let sizePt: String
+        let scale: String
+    }
+
+    static func resizeOpaquePNG(from cgImage: CGImage, pixels: Int, stripAlpha: Bool = true) -> Data? {
+        guard pixels >= 8, pixels <= 2048 else { return nil }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let alphaInfo: CGImageAlphaInfo = stripAlpha ? .noneSkipLast : .premultipliedLast
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixels,
+            height: pixels,
+            bitsPerComponent: 8,
+            bytesPerRow: pixels * 4,
+            space: colorSpace,
+            bitmapInfo: alphaInfo.rawValue
+        ) else { return nil }
+
+        ctx.interpolationQuality = .high
+        if stripAlpha {
+            ctx.setFillColor(red: 0.05, green: 0.09, blue: 0.16, alpha: 1.0)
+            ctx.fill(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        guard let outCG = ctx.makeImage() else { return nil }
+
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, outCG, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
+    }
+
+    static func renderDeterministicBrandPNG(
+        appName: String,
+        primaryHex: String = "#0EA5E9",
+        accentHex: String = "#6366F1",
+        pixels: Int = 1024
+    ) -> Data? {
+        let dim = max(128, min(1024, pixels))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: dim,
+            height: dim,
+            bitsPerComponent: 8,
+            bytesPerRow: dim * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+
+        func rgb(_ hex: String) -> (CGFloat, CGFloat, CGFloat) {
+            let clean = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+            var val: UInt64 = 0
+            Scanner(string: clean).scanHexInt64(&val)
+            guard clean.count == 6 else { return (0.06, 0.55, 0.90) }
+            return (CGFloat((val >> 16) & 0xff) / 255.0, CGFloat((val >> 8) & 0xff) / 255.0, CGFloat(val & 0xff) / 255.0)
+        }
+        let c1 = rgb(primaryHex)
+        let c2 = rgb(accentHex)
+        let nsColors: [CGColor] = [
+            CGColor(colorSpace: colorSpace, components: [c1.0, c1.1, c1.2, 1.0])!,
+            CGColor(colorSpace: colorSpace, components: [c2.0, c2.1, c2.2, 1.0])!
+        ]
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: nsColors as CFArray, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: dim, y: dim), options: [])
+        }
+        // Soft inner specular glow ring
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 0.14)
+        let ringRect = CGRect(x: CGFloat(dim) * 0.16, y: CGFloat(dim) * 0.16, width: CGFloat(dim) * 0.68, height: CGFloat(dim) * 0.68)
+        ctx.fillEllipse(in: ringRect)
+
+        // Centered monogram text rendered with AppKit onto CGContext
+        let trimmed = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = trimmed.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        let monogram: String = {
+            if words.count >= 2, let a = words[0].first, let b = words[1].first {
+                return String([a, b]).uppercased()
+            }
+            return String((trimmed.isEmpty ? "CA" : trimmed).prefix(2)).uppercased()
+        }()
+
+        let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+        let gfx = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = gfx
+        let font = NSFont.systemFont(ofSize: CGFloat(dim) * 0.36, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ]
+        let str = monogram as NSString
+        let sz = str.size(withAttributes: attrs)
+        str.draw(at: NSPoint(x: (CGFloat(dim) - sz.width) / 2.0, y: (CGFloat(dim) - sz.height) / 2.0), withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    static func generateAppIconSet(
+        fromSourceData data: Data,
+        appIconSetURL: URL,
+        includeIOS: Bool = true,
+        includeMacOS: Bool = true
+    ) -> (succeeded: Bool, writtenFiles: [String], message: String) {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let baseCG = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            return (false, [], "Kaynak ikon görseli çözümlenemedi.")
+        }
+
+        var specs: [IconSpec] = []
+        if includeIOS {
+            specs.append(contentsOf: [
+                IconSpec(filename: "ios-120.png", pixels: 120, idiom: "iphone", sizePt: "60x60", scale: "2x"),
+                IconSpec(filename: "ios-180.png", pixels: 180, idiom: "iphone", sizePt: "60x60", scale: "3x"),
+                IconSpec(filename: "ipad-152.png", pixels: 152, idiom: "ipad", sizePt: "76x76", scale: "2x"),
+                IconSpec(filename: "ipad-167.png", pixels: 167, idiom: "ipad", sizePt: "83.5x83.5", scale: "2x"),
+                IconSpec(filename: "ios-marketing-1024.png", pixels: 1024, idiom: "ios-marketing", sizePt: "1024x1024", scale: "1x")
+            ])
+        }
+        if includeMacOS {
+            specs.append(contentsOf: [
+                IconSpec(filename: "mac-16.png", pixels: 16, idiom: "mac", sizePt: "16x16", scale: "1x"),
+                IconSpec(filename: "mac-32.png", pixels: 32, idiom: "mac", sizePt: "16x16", scale: "2x"),
+                IconSpec(filename: "mac-128.png", pixels: 128, idiom: "mac", sizePt: "128x128", scale: "1x"),
+                IconSpec(filename: "mac-256.png", pixels: 256, idiom: "mac", sizePt: "128x128", scale: "2x"),
+                IconSpec(filename: "mac-512.png", pixels: 512, idiom: "mac", sizePt: "512x512", scale: "1x"),
+                IconSpec(filename: "mac-1024.png", pixels: 1024, idiom: "mac", sizePt: "512x512", scale: "2x")
+            ])
+        }
+
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: appIconSetURL, withIntermediateDirectories: true)
+            var written: [String] = []
+            var jsonImages: [[String: Any]] = []
+            for spec in specs {
+                guard let png = resizeOpaquePNG(from: baseCG, pixels: spec.pixels, stripAlpha: true) else { continue }
+                let dest = appIconSetURL.appendingPathComponent(spec.filename)
+                try png.write(to: dest, options: .atomic)
+                written.append(spec.filename)
+                jsonImages.append([
+                    "filename": spec.filename,
+                    "idiom": spec.idiom,
+                    "scale": spec.scale,
+                    "size": spec.sizePt
+                ])
+            }
+            let manifest: [String: Any] = [
+                "images": jsonImages,
+                "info": ["author": "crimsoffice", "version": 1]
+            ]
+            let jsonData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            try jsonData.write(to: appIconSetURL.appendingPathComponent("Contents.json"), options: .atomic)
+            written.append("Contents.json")
+            return (true, written, "AppIcon.appiconset oluşturuldu (\(written.count) dosya).")
+        } catch {
+            return (false, [], "AppIcon yazma hatası: \(error.localizedDescription)")
+        }
+    }
+
+    static func generateWebIconBundle(
+        fromSourceData data: Data,
+        publicDirURL: URL
+    ) -> (succeeded: Bool, writtenFiles: [String], message: String) {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let baseCG = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            return (false, [], "Web ikon kaynak görseli okunamadı.")
+        }
+        let targets: [(String, Int)] = [
+            ("favicon-32.png", 32),
+            ("apple-touch-icon.png", 180),
+            ("icon-192.png", 192),
+            ("icon-512.png", 512)
+        ]
+        do {
+            try FileManager.default.createDirectory(at: publicDirURL, withIntermediateDirectories: true)
+            var written: [String] = []
+            for (name, px) in targets {
+                if let png = resizeOpaquePNG(from: baseCG, pixels: px, stripAlpha: true) {
+                    try png.write(to: publicDirURL.appendingPathComponent(name), options: .atomic)
+                    written.append(name)
+                }
+            }
+            return (!written.isEmpty, written, "Web ikon paketi hazır (\(written.joined(separator: ", "))).")
+        } catch {
+            return (false, [], "Web ikon hatası: \(error.localizedDescription)")
+        }
+    }
+}

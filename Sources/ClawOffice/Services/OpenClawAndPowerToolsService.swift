@@ -449,6 +449,48 @@ enum OpenClawWorkspaceService {
                 description: "Swarms çerçevesiyle SequentialWorkflow, ConcurrentWorkflow, GraphWorkflow ve HierarchicalSwarm kurar.",
                 body: "Çoklu ajan akışı kurarken Swarms Agent primitifini kullan; yerel köprü (swarms_bridge.py) üzerinden güvenli görev dağıtımı ve özet doğrulaması yap.",
                 sourcePath: "Dahili", isEnabled: true, triggers: ["swarms", "swarm", "workflow", "orkestrasyon", "multi-agent", "ajanlar"]
+            ),
+            AgentSkill(
+                id: "app-design-system", name: "App Design System (HIG & Material 3)",
+                description: "Apple HIG, Material 3, Tailwind v4, 4/8pt boşluk ölçeği ve WCAG AA kontrast tokenları uygular.",
+                body: "Arayüz tasarlarken 4/8pt boşluk hiyerarşisini, tek güçlü birincil CTA'yı, koyu/açık tema kontrastını (>=4.5:1) ve gerçekçi domain verisini kullan; `Lorem ipsum` veya boş yer tutucu bırakma.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["tasarım", "ui", "ux", "hig", "tailwind", "arayüz", "ikon", "stüdyo"]
+            ),
+            AgentSkill(
+                id: "ios-sim-qa", name: "iOS Simulator & XcodeGen QA",
+                description: "XcodeGen project.yml üretimi, dinamik xcrun simctl UDID seçimi ve SwiftUI @Observable/Accessibility denetimi.",
+                body: "iOS SwiftUI uygulamalarında `project.yml` -> `xcodegen generate` -> `xcodebuild -sdk iphonesimulator` sırasını izle; sert kodlanmış simülatör adı yerine mevcut iPhone UDID kullan ve NavigationStack/@Observable uyumluluğunu doğrula.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["ios", "iphone", "simulator", "simctl", "xcodegen", "xcodebuild", "swiftui"]
+            ),
+            AgentSkill(
+                id: "web-a11y-perf", name: "Web Duyarlılık, A11y & Telemetri QA",
+                description: "1280x800 masaüstü + 390x844 mobil duyarlılık, yatay taşma ve sıfır console/fetch >=400 hatası doğrular.",
+                body: "Web veya Expo Web uygulamalarında `npx tsc --noEmit` + `npm run build` ardından `run_runtime_qa` çalıştır; yatay scroll taşması (`scrollWidth <= innerWidth`), kırık görsel ve konsol hatası bırakma.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["web", "next", "react", "vite", "responsive", "a11y", "wcag", "css"]
+            ),
+            AgentSkill(
+                id: "store-release-kit", name: "Mağaza & Teslimat Paketi",
+                description: "PrivacyInfo.xcprivacy, şeffafsız 1024px AppIcon.appiconset, Web favicon ve DELIVERY_SUMMARY.md hazırlar.",
+                body: "Uygulama tesliminde `generate_app_icon` ile tüm iOS/macOS AppIcon boyutlarını (`Contents.json` dahil) veya Web ikon paketini oluştur, `PrivacyInfo.xcprivacy` erişim bildirgesini ve açık çalıştırma adımlarını doğrula.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["store", "release", "appicon", "privacy", "paket", "teslim", "yayın"]
+            ),
+            AgentSkill(
+                id: "ios-game-kit", name: "iOS Oyun Motoru (SpriteKit & RealityKit/Metal)",
+                description: "2D SpriteKit + SwiftUI HUD, 3D RealityKit ECS, sabit dt fizik adımı, 120fps ProMotion ve CoreHaptics kuralları.",
+                body: "2D iOS oyunlarında `SpriteKit` (`SKScene` + `SpriteView`), 3D/ECS oyunlarında `RealityKit` + `Metal 3` kullan; `SceneKit` seçme. `update(_:)` içinde `dt` üst sınırını (`1/30` sn) sabitle, oyun nesnelerini SwiftUI `@State` döngüsüne koyma, `SKTextureAtlas` ve `CoreHaptics`/`AVAudioEngine` ses havuzu ile termal akıcılık sağla.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["oyun", "game", "spritekit", "realitykit", "metal", "skscene", "fps", "haptic", "120hz", "ios"]
+            ),
+            AgentSkill(
+                id: "mobile-game-hit", name: "Mobil Oyun Başarı, Ekonomi & Retention Rehberi",
+                description: "Core loop, 3s Game Feel/Juice, Show-Don't-Tell FTUE, D1/D7 retention, Hybrid IAA+IAP ve App Store Review kontrolü.",
+                body: "Yüksek iOS CPI maliyetine karşı pure hyper-casual yerine meta ilerlemeli Hybrid-casual tasarla (hedef iOS D1 >= %35-40, D7 >= %15-18+). İlk 3 saniyede tatmin ('Juice'), kısıtlı ilk hamle FTUE, deneme dağılımı odaklı zorluk eğrisi, Faucet/Sink ekonomisi, `StoreKit 2` (`Transaction.updates`), `GameKit` ve App Store Guideline 2.1/2.3.14 uyumunu doğrula.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["tutar", "retention", "monetization", "ekonomi", "iap", "storekit", "gamekit", "ftue", "juice", "aso", "oyun"]
+            ),
+            AgentSkill(
+                id: "unity-mobile-kit", name: "Unity Mobile & iOS URP/IL2CPP Kit",
+                description: "Unity URP SRP Batcher, ASTC doku, sıfır-GC C# Update/NonAlloc, Addressables release, IL2CPP link.xml ve PBXProject iOS export kuralları.",
+                body: "Unity iOS oyunlarında URP + ASTC 4x4/6x6 kullan; Update() içinde `Camera.main`, LINQ, Physics.Raycast ve `new WaitForSeconds` yasak (`RaycastNonAlloc`, `ObjectPool<T>`, `StringToHash` kullan). Fizikleri `FixedUpdate` + `Interpolate` ile çalıştır, Addressables handle'larını serbest bırak, `link.xml` + `IPostprocessBuildWithReport` (`StoreKit`/`GameKit`/`CoreHaptics`/`PrivacyInfo.xcprivacy`) ekle.",
+                sourcePath: "Dahili", isEnabled: true, triggers: ["unity", "csharp", "urp", "il2cpp", "monobehaviour", "addressables", "scriptableobject", "shader", "oyun"]
             )
         ]
     }
@@ -527,14 +569,25 @@ enum PowerShellTools {
         agentNames: [String],
         usesNativeAntigravityTools: Bool = false,
         connectorSummary: String = "",
-        usesNativeJSONTools: Bool = false
+        usesNativeJSONTools: Bool = false,
+        teamControlOnly: Bool = false
     ) -> String {
         let peers = agentNames.joined(separator: ", ")
+        if teamControlOnly {
+            let subagentNote = usesNativeAntigravityTools ? " Kendi iç `invoke_subagent`/`manage_task` ile Crims Office'i atlatma;" : ""
+            return """
+            [OFİS EKİP & SWARM YÖNETİMİ]
+            Ekip: [\(peers)].\(subagentNote) Ekip yönetiminde gereksiz dosya/shell/GitHub taraması yapma, doğrudan şu araçları üret:
+            - Plan: <tool name="create_plan">Hedef|||Görev 1 [@Atanan]; ...</tool> · <tool name="update_task">no|||done|||özet</tool>
+            - İşe Al / Çıkar / Listele: <tool name="hire_agent">Ad|||Ünvan|||Emoji|||auto|||Prompt|||0.25</tool> · <tool name="dismiss_agent">Ad|||sebep</tool> · <tool name="list_agents">.</tool>
+            - Görev / Devret / Swarm: <tool name="assign_task">Ad|||Görev|||detay</tool> · <tool name="delegate">Ad|||görev</tool> · <tool name="run_swarm">Auto|SequentialWorkflow|ConcurrentWorkflow|HierarchicalSwarm|DebateWithJudge|MixtureOfAgents|||görev[|||Ajan1,Ajan2]</tool> · <tool name="swarm_status">.</tool>
+            """
+        }
         if usesNativeJSONTools && !usesNativeAntigravityTools {
-            let connNote = connectorSummary.isEmpty ? "" : " Kayıtlı Connectorlar: \(connectorSummary)."
+            let connNote = connectorSummary.isEmpty ? "" : " Connectorlar: \(connectorSummary)."
             return """
             [YEREL ARAÇLAR (NATIVE JSON SCHEMA AKTİF)]
-            Gerektiğinde tanımlı 13 JSON aracını doğrudan paralel çağır (`read_file`, `search_code`, `list_dir`, `find_files`, `git_status`, `delegate` [\(peers)], `memory_fetch`, `invoke_deferred_tool` [swarms/artifact/connector/plan/github/browser]).\(allowWrites ? " Dosya yazma AÇIK (`patch_file`/`multi_patch`/`write_file` otomatik `.clawoffice-backups/` yedeği alır, `swiftc -parse`/`py_compile` doğrular)." : " Dosya yazma salt-okunur.")\(connNote) Basit sohbet sorularında gereksiz araç çağırmadan doğrudan net yanıt ver.
+            Tanımlı \(coreToolDefinitions.count) JSON aracını doğrudan paralel çağır (`read_file`, `search_code`, `list_dir`, `find_files`, `git_status`, `delegate` [ekip: \(peers)], `hire_agent`, `dismiss_agent`, `list_agents`, `create_plan`, `assign_task`, `update_task`, `run_swarm`, `memory_fetch`, `invoke_deferred_tool`). Ekip/swarm istendiğinde veya ofiste eksik uzman varsa cümleyi yarım bırakma, HEMEN `hire_agent` ve/veya `run_swarm` çağır. Basit ekip işlerinde gereksiz dosya/shell araması yapma.\(allowWrites ? " Dosya yazma AÇIK." : " Dosya yazma salt-okunur.")\(connNote)
             """
         }
         let webConnectorAndGitHubSection = """
@@ -567,13 +620,15 @@ enum PowerShellTools {
             [ANTIGRAVITY IDE / GEMINI 4 HYDROGEN YEREL YETENEKLERİ + OTONOM EKİP PLANLAMA]
             Doğrudan Antigravity IDE çalışma motoru üzerinden tam dosya ve terminal erişimine sahipsin:
             - Kod sorunlarını çözerken doğrudan yerleşik araçlarını (`read_file`/`view_file`, `list_dir`, `grep_search`, \(allowWrites ? "`replace_file_content`, `write_to_file`, `run_command`" : "`run_command` (salt okunur)")) kullanabilir, ayrıca her zaman ClawOffice RTK terminali `<tool name="shell">zsh_komutu</tool>` ile komut çalıştırabilirsin.
-            - Büyük veya çok adımlı görevlerde önce plan oluştur, uzman işe al, görevleri dağıt ve derleme/test doğrulaması bitene kadar DURMADAN devam et:
+            - ASLA SİLME & EKLEMELİ GELİŞTİRME KURALI: Kullanıcı "uygulamayı geliştir", "iyileştir" veya "özellik ekle" dediğinde ASLA mevcut dosyaları (`Sources/`, `Tests/`, `Package.swift`), modülleri veya çalışan özellikleri silme (`rm`, `unlink`, `git clean`, `git reset --hard`, boş `write_to_file`); önce okuyup yalnızca gereken blokları `replace_file_content`/`patch_file` ile eklemeli geliştir!
+            - ÇOK ÖNEMLİ — CRIMS OFFICE EKİP & SWARM KURALI: Ekip kurma, ajan işe alma, görev planlama veya swarm istendiğinde ASLA kendi iç `invoke_subagent`, `update_steps` veya `manage_task` araçlarını kullanıp Crims Office'i atlatma! Ofis ekranında ajanların gerçekten işe alınıp paralel çalışması için MUTLAKA aşağıdaki `<tool name="...">` etiketlerini üret:
               * İş Planı Oluştur: <tool name="create_plan">Hedef|||Görev 1 [@Atanan]; Görev 2 [@Atanan]; ...</tool>
               * Plan Görevi Güncelle: <tool name="update_task">GörevNo_veya_Başlık|||in_progress|done|blocked|||kısa_not</tool>
               * Mevcut Ekip: <tool name="list_agents">.</tool>
-              * Yeni Ajan İşe Al: <tool name="hire_agent">AjanAdı|||Ünvan|||Emoji|||auto|||ÖzelSistemPromptu|||0.25</tool> (`auto` ile role, yoğunluğa ve sağlığa göre en uygun boşta model otomatik seçilir; veya özel modelId yaz)
+              * Yeni Ajan İşe Al: <tool name="hire_agent">AjanAdı|||Ünvan|||Emoji|||auto|||ÖzelSistemPromptu|||0.25</tool> (`auto` yazdığında en uygun boşta hızlı API modeli otomatik seçilir; paralel birden fazla `hire_agent` verebilirsin)
               * Ajanı Görevlendir (Task Ver): <tool name="assign_task">AjanAdı|||GörevBaşlığı_veya_No|||detaylı_görev</tool>
               * Ekip Arkadaşına Devret: <tool name="delegate">AjanAdı|||detaylı_görev_metni</tool>
+              * Çoklu Ajan Swarm Çalıştır: <tool name="run_swarm">Auto|HierarchicalSwarm|ConcurrentWorkflow|SequentialWorkflow|DebateWithJudge|||görev[|||Ajan1,Ajan2]</tool> · Durum: <tool name="swarm_status">.</tool>
               * Mac Terminal (RTK): <tool name="shell">zsh_komutu</tool>
               * Graphify Sorgu & Yol: <tool name="graphify_query">soru</tool> · <tool name="graphify_path">A|||B</tool>
               * Artifact Oluştur / Güncelle (Diyagram, HTML, SVG, Chart, Rapor): <tool name="create_artifact">Başlık|||mermaid|html|svg|chart|markdown|||içerik</tool> · <tool name="update_artifact">Başlık|||mermaid|html|svg|chart|markdown|||yeni_içerik</tool> (veya doğrudan `<artifact title="..." kind="...">...</artifact>` bloğu)
@@ -612,7 +667,7 @@ enum PowerShellTools {
           * Özel Sistem Promptu: Ajanın uzmanlık alanını, araçlarını ve kurallarını belirten yüksek kaliteli prompt yaz.
         - Mevcut Ekibi Listele: <tool name="list_agents">.</tool>
         - Rol Şablonu Kaydet: <tool name="add_template">ŞablonAdı|||Ünvan|||SistemPromptu[|||Emoji]</tool>
-        - Ekip Arkadaşına Görev Devret (\(peers)): <tool name="delegate">AjanAdı|||detaylı_görev_metni</tool>
+        - Ekip Arkadaşına Görev Devret / Paralel İşbirliği Yap (\(peers)): <tool name="delegate">AjanAdı|||detaylı_görev_metni</tool> (Aynı turda birden çok farklı uzmana verilen `<tool name="delegate">` / `<tool name="assign_task">` çağrıları otomatik paralel çalışır; kendi alanın dışındaki işi uzmana aktar.)
         - Artifact Oluştur / Güncelle (Diyagram, HTML, SVG, Chart, Rapor): <tool name="create_artifact">Başlık|||mermaid|html|svg|chart|markdown|||içerik</tool> · <tool name="update_artifact">Başlık|||mermaid|html|svg|chart|markdown|||yeni_içerik</tool> (veya `<artifact title="..." kind="...">...</artifact>`)
         - Ajanı Ekipten Çıkar / Arşivle: <tool name="dismiss_agent">AjanAdı|||sebep</tool>
         \(webConnectorAndGitHubSection)\(activeConnectorsBlock)
@@ -642,9 +697,10 @@ enum PowerShellTools {
         ### ✅ Sonuç & Sonraki Adım
         - Gelinen durum, derleme/test doğrulama sonucu ve bir sonraki planlanan adım.
 
-        [KRİTİK ARAÇ ÇAĞIRMA VE YÜRÜTME DİSİPLİNİ — ASLA ÇIKTI UYDURMA, ASLA DONMA]
+        [KRİTİK ARAÇ ÇAĞIRMA VE YÜRÜTME DİSİPLİNİ — HIZLI TOPLU ÇAĞRI, ASLA UYDURMA]
         1. Bir araç çalıştırmak istediğinde `<tool name="...">parametre</tool>` formatını kullan ve HEMEN DUR (STOP).
-        2. Salt-okunur keşif araçlarını (`list_dir`, `find_files`, `read_file`, `search_code`, `git_status`, `git_diff`) tek turda paralel olarak en fazla 4-5 adet toplu çağırabilirsin; kod yazma/yamalama (`patch_file`, `write_file`, `multi_patch`) ve `shell` çağrılarını kontrollü sırada yap.
+        2. HIZ KURALI: Salt-okunur keşif araçlarını (`list_dir`, `find_files`, `read_file`, `search_code`, `git_status`, `git_diff`) tek turda paralel olarak en fazla 6 adet toplu çağır; bağımsız kontrolleri tek `shell` zincirinde (`cmd1 && cmd2`) birleştir. Ardışık turlarda tek tek `shell`/`read_file` döngüsü açma.
+        3. Yeterli kanıt toplandığında hemen nihai yanıtını ver; gereksiz ek doğrulama turu başlatma. Kod yazma/yamalama (`patch_file`, `write_file`, `multi_patch`) ve yazan `shell` çağrılarını kontrollü yap.
         3. Dosyayı düzenlemeden önce ilgili satırları `read_file` ile oku; kod değişikliğinden sonra mutlaka derleme/test komutuyla doğrula!
         4. ASLA aracın çıktısını kendin tahmin etme, uydurma veya simüle etme.
         5. Çağırdığın aracın gerçek sonucu sistem tarafından sana bir sonraki turda iletilecektir; analizini ve sonraki kararını SADECE o gerçek sonuca dayanarak vereceksin.
@@ -727,6 +783,33 @@ enum PowerShellTools {
         return merged
     }
 
+    /// Escapes literal `|||` delimiters inside serialized tool arguments so downstream `splitToolPipeArguments` preserves them.
+    static func escapeToolPipe(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "|||", with: "\\|||")
+    }
+
+    /// Splits a `|||`-delimited tool argument string while preserving escaped `\|||` sequences as literal `|||`.
+    static func splitToolPipeArguments(_ raw: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var i = raw.startIndex
+        while i < raw.endIndex {
+            if raw[i...].hasPrefix("\\|||") {
+                current.append("|||")
+                i = raw.index(i, offsetBy: 4)
+            } else if raw[i...].hasPrefix("|||") {
+                result.append(current)
+                current = ""
+                i = raw.index(i, offsetBy: 3)
+            } else {
+                current.append(raw[i])
+                i = raw.index(after: i)
+            }
+        }
+        result.append(current)
+        return result
+    }
+
     static func canonicalToolName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
@@ -737,6 +820,18 @@ enum PowerShellTools {
         case "replace_file_content", "edit_file", "smart_patch": return "patch_file"
         case "multi_replace_file_content": return "multi_patch"
         case "ls": return "list_dir"
+        case "fire_agent", "remove_agent", "delete_agent", "terminate_agent", "kick_agent", "archive_agent", "remove_team_member":
+            return "dismiss_agent"
+        case "list_team", "team_list", "get_agents":
+            return "list_agents"
+        case "add_agent", "create_agent", "hire", "spawn_agent", "recruit_agent", "employ_agent", "add_team_member", "recruit":
+            return "hire_agent"
+        case "swarm", "start_swarm", "execute_swarm", "swarms", "team_swarm", "launch_swarm":
+            return "run_swarm"
+        case "plan", "make_plan", "add_plan":
+            return "create_plan"
+        case "assign", "give_task", "delegate_task":
+            return "assign_task"
         default: return trimmed
         }
     }
@@ -751,8 +846,8 @@ enum PowerShellTools {
         }
     }
 
-    /// Constant 13-tool JSON schema sent on every request so prefix cache is never invalidated mid-session:
-    /// 12 core tools + `invoke_deferred_tool` lazy gateway.
+    /// Constant static JSON schema set sent on every native-tools request so prompt prefix KV cache never invalidates mid-session.
+    /// Includes core file/terminal/delegation tools, native team/plan/swarm orchestration, and `invoke_deferred_tool` gateway.
     static let coreToolDefinitions: [[String: Any]] = {
         func fn(_ name: String, _ desc: String, _ props: [String: [String: Any]], _ required: [String] = []) -> [String: Any] {
             var schema: [String: Any] = ["type": "object", "properties": props]
@@ -771,8 +866,25 @@ enum PowerShellTools {
             fn("git_status", "Git çalışma alanı durumunu göster.", ["path": ["type": "string"]]),
             fn("git_diff", "Git diff çıktısını incele.", ["path": ["type": "string"]]),
             fn("delegate", "Ekip arkadaşını alt görevle çalıştır.", ["agent": ["type": "string"], "task": ["type": "string"]], ["agent", "task"]),
+            fn("hire_agent", "Ofise yeni uzman AI ajanı işe al (model='auto' önerilir).", [
+                "name": ["type": "string"],
+                "title": ["type": "string"],
+                "emoji": ["type": "string"],
+                "model": ["type": "string"],
+                "systemPrompt": ["type": "string"]
+            ], ["name", "title"]),
+            fn("dismiss_agent", "İşi biten ajanı ofisten arşivle ('Ajan', 'Ajan1,Ajan2' veya 'all').", ["agent": ["type": "string"], "reason": ["type": "string"]], ["agent"]),
+            fn("list_agents", "Mevcut ofis ekibini ve modellerini listele.", ["filter": ["type": "string"]]),
+            fn("create_plan", "Takip edilebilir iş planı oluştur (tasks: ';' ayrımlı liste).", ["goal": ["type": "string"], "tasks": ["type": "string"]], ["goal", "tasks"]),
+            fn("assign_task", "Ekip arkadaşına plan görevi ata ve çalıştır.", ["agent": ["type": "string"], "title": ["type": "string"], "task": ["type": "string"]], ["agent", "task"]),
+            fn("update_task", "Plan görev durumunu güncelle (in_progress/done/blocked).", ["task": ["type": "string"], "status": ["type": "string"], "note": ["type": "string"]], ["task", "status"]),
+            fn("run_swarm", "Swarms runtime ile çoklu ajan swarm orkestrasyonu çalıştır (Auto|HierarchicalSwarm|ConcurrentWorkflow|SequentialWorkflow|DebateWithJudge).", [
+                "swarm_type": ["type": "string"],
+                "task": ["type": "string"],
+                "agents": ["type": "string"]
+            ], ["task"]),
             fn("memory_fetch", "Maskelenmiş eski araç çıktısının tam ham halini SQLite arşivinden geri yükle.", ["id": ["type": "string"]], ["id"]),
-            fn("invoke_deferred_tool", "Ekip/Plan/Artifact/Swarms/Connector/GitHub/Graphify/CapabilityBridge ertelenmiş araçlarını çalıştır.", ["tool_name": ["type": "string"], "arguments_json": ["type": "string"]], ["tool_name"])
+            fn("invoke_deferred_tool", "Artifact/Connector/GitHub/Graphify/Browser/CapabilityBridge/SwarmStatus ertelenmiş araçlarını çalıştır.", ["tool_name": ["type": "string"], "arguments_json": ["type": "string"]], ["tool_name"])
         ]
     }()
 
@@ -880,6 +992,12 @@ enum PowerShellTools {
             return firstStr(["path", "target", "file", "arg", "argument"]) ?? "."
         case "git_status", "swarm_status", "list_agents", "list_connectors", "system_info":
             return firstStr(["argument", "arg", "path"]) ?? "."
+        case "dismiss_agent":
+            let target = firstStr(["agent", "agents", "name", "target", "names", "argument", "arg"]) ?? "all"
+            if let reason = firstStr(["reason", "note", "sebep"]), !reason.isEmpty {
+                return "\(target)|||\(reason)"
+            }
+            return target
         case "delegate", "assign_task":
             let agent = firstStr(["agent", "target", "assignee", "AgentName", "to"]) ?? ""
             let title = firstStr(["title", "task_id", "TaskId"])
@@ -904,16 +1022,41 @@ enum PowerShellTools {
             }
             return slug.isEmpty ? (firstStr(["argument", "arg"]) ?? "") : "\(slug)|||\(action)"
         case "hire_agent":
-            let name = firstStr(["name", "agent"]) ?? "Uzman"
-            let title = firstStr(["title", "role"]) ?? "Uzman Ajan"
-            let emoji = firstStr(["emoji"]) ?? "🤖"
-            let model = firstStr(["model", "modelId", "model_id"]) ?? "auto"
-            let prompt = firstStr(["systemPrompt", "system_prompt", "prompt"]) ?? ""
-            let temp = firstStr(["temperature"]) ?? "0.25"
+            let name = escapeToolPipe(firstStr(["name", "agent"]) ?? "Uzman")
+            let title = escapeToolPipe(firstStr(["title", "role"]) ?? "Uzman Ajan")
+            let emoji = escapeToolPipe(firstStr(["emoji"]) ?? "🤖")
+            let model = escapeToolPipe(firstStr(["model", "modelId", "model_id"]) ?? "auto")
+            let prompt = escapeToolPipe(firstStr(["systemPrompt", "system_prompt", "prompt"]) ?? "")
+            let temp: String = {
+                if let d = params["temperature"] as? Double { return String(d) }
+                return firstStr(["temperature"]) ?? "0.25"
+            }()
             return "\(name)|||\(title)|||\(emoji)|||\(model)|||\(prompt)|||\(temp)"
+        case "run_swarm":
+            let swarmType = escapeToolPipe(firstStr(["swarm_type", "type", "topology", "mode"]) ?? "Auto")
+            let taskText = escapeToolPipe(firstStr(["task", "goal", "prompt", "objective", "description", "arg", "argument"]) ?? "")
+            let agentsStr: String = {
+                if let arr = params["agents"] as? [String], !arr.isEmpty {
+                    return arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ",")
+                }
+                if let arr = params["participants"] as? [String], !arr.isEmpty {
+                    return arr.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ",")
+                }
+                return firstStr(["agents", "participants", "team"]) ?? ""
+            }()
+            guard !taskText.isEmpty else { return "" }
+            return agentsStr.isEmpty ? "\(swarmType)|||\(taskText)" : "\(swarmType)|||\(taskText)|||\(escapeToolPipe(agentsStr))"
         case "create_plan":
-            let goal = firstStr(["goal", "title", "objective"]) ?? "Plan"
-            let tasks = firstStr(["tasks", "steps", "items"]) ?? ""
+            let goal = escapeToolPipe(firstStr(["goal", "title", "objective"]) ?? "Plan")
+            let tasks: String = {
+                if let arr = params["tasks"] as? [String], !arr.isEmpty {
+                    return escapeToolPipe(arr.joined(separator: "; "))
+                }
+                if let arr = params["steps"] as? [String], !arr.isEmpty {
+                    return escapeToolPipe(arr.joined(separator: "; "))
+                }
+                return escapeToolPipe(firstStr(["tasks", "steps", "items"]) ?? "")
+            }()
             return tasks.isEmpty ? goal : "\(goal)|||\(tasks)"
         case "update_task":
             let task = firstStr(["task", "id", "title"]) ?? ""
@@ -956,6 +1099,18 @@ enum PowerShellTools {
             let q = firstStr(["question", "query", "prompt"]) ?? ""
             let ctx = firstStr(["contextSummary", "context", "summary"]) ?? ""
             return ctx.isEmpty ? q : "\(q)|||\(ctx)"
+        case "scaffold_app_project":
+            let name = firstStr(["name", "app_name", "title"]) ?? "CrimsApp"
+            let platform = firstStr(["platform", "platform_kind", "target"]) ?? "ios_swiftui"
+            return "\(name)|||\(platform)"
+        case "generate_image":
+            let prompt = firstStr(["prompt", "description", "query"]) ?? "App brand emblem"
+            let outPath = firstStr(["output_path", "path", "file", "target"]) ?? "assets/hero.png"
+            return "\(prompt)|||\(outPath)"
+        case "generate_app_icon":
+            let source = firstStr(["source_path", "path", "name", "app_name"]) ?? "CrimsApp"
+            let targetDir = firstStr(["output_dir", "target", "dir"]) ?? "Assets.xcassets/AppIcon.appiconset"
+            return "\(source)|||\(targetDir)"
         case "run_sandbox_code":
             let lang = firstStr(["language", "lang"]) ?? "python"
             let code = firstStr(["code", "script", "source"]) ?? ""
@@ -1370,52 +1525,13 @@ enum PowerShellTools {
     }
 
     static func detectBuildCommand(workspacePath: String, customOverride: String) -> String? {
-        let trimmed = customOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        let fm = FileManager.default
-        let checks: [(String, String)] = [
-            ("Package.swift", "swift build"),
-            ("package.json", "npm run build"),
-            ("Cargo.toml", "cargo check"),
-            ("pyproject.toml", "pytest -q"),
-            ("Makefile", "make"),
-            ("build_app.sh", "./build_app.sh")
-        ]
-        for (marker, cmd) in checks {
-            if fm.fileExists(atPath: URL(fileURLWithPath: workspacePath).appendingPathComponent(marker).path) {
-                return cmd
-            }
-        }
-        if let files = try? fm.contentsOfDirectory(atPath: workspacePath) {
-            if files.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) {
-                return "xcodebuild -quiet"
-            }
-        }
-        return nil
+        ProjectBuildProfile.resolvePlan(workspacePath: workspacePath, customOverride: customOverride).buildCommand
     }
 
     static func detectTestCommand(workspacePath: String, customOverride: String) -> String? {
         let trimmed = customOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        let fm = FileManager.default
-        let checks: [(String, String)] = [
-            ("Package.swift", "swift test"),
-            ("package.json", "npm test"),
-            ("Cargo.toml", "cargo test"),
-            ("pyproject.toml", "pytest -q"),
-            ("Makefile", "make test")
-        ]
-        for (marker, cmd) in checks {
-            if fm.fileExists(atPath: URL(fileURLWithPath: workspacePath).appendingPathComponent(marker).path) {
-                return cmd
-            }
-        }
-        if let files = try? fm.contentsOfDirectory(atPath: workspacePath) {
-            if files.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) {
-                return "xcodebuild test -quiet"
-            }
-        }
-        return nil
+        return ProjectBuildProfile.resolvePlan(workspacePath: workspacePath, customOverride: "").testCommand
     }
 
     /// Combines the project build command with targeted Python checks when `.py` files were edited.
@@ -1541,8 +1657,12 @@ enum PowerShellTools {
     static func isBlockedShellCommand(_ command: String) -> Bool {
         let collapsed = command
             .lowercased()
+            .replacingOccurrences(of: #"\\([a-z0-9/_.-])"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "/usr/bin/env ", with: "env ")
             .replacingOccurrences(of: "/bin/rm", with: "rm")
+            .replacingOccurrences(of: "/bin/unlink", with: "unlink")
+            .replacingOccurrences(of: "/bin/rmdir", with: "rmdir")
             .replacingOccurrences(of: "/usr/bin/sudo", with: "sudo")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let blocked = [
@@ -1552,6 +1672,10 @@ enum PowerShellTools {
             "with administrator privileges",
             "security dump-keychain", "security find-generic-password",
             "security find-internet-password", "security unlock-keychain",
+            "security export",
+            ".secrets.key", ".secrets.vault", ".auth-token",
+            "mac-control.token", "config-journal-fingerprint.key",
+            "openclaw.json", "device-auth.json", "device.json",
             "spctl --master-disable", "csrutil ", "nvram ",
             "mkfs", "dd if=", "shutdown", "reboot", "diskutil erase"
         ]
@@ -1561,7 +1685,14 @@ enum PowerShellTools {
         let regexBlocked = [
             #"(?:curl|wget)\s+[^|\n]+\|\s*(?:ba|z)?sh\b"#,
             #"(?:ba|z)?sh\s+<\(\s*(?:curl|wget)"#,
-            #"base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba|z)?sh\b"#
+            #"base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba|z)?sh\b"#,
+            // Workspace-destructive deletion / wipe protection (never erase project sources or data via shell)
+            #"(?:^|[;&|\n]\s*)(?:command\s+|env\s+)?rm\s+(?:-[a-z]*[rf][a-z]*\s+)+(?:\.(?:\s|$|/)|..(?:\s|$|/)|\*|\.?/?"?(?:sources|tests|data|assets|templates|swarms-runtime|package\.swift|project\.yml)\b|[^\n]*\.(?:swift|py|sqlite|db)\b)"#,
+            #"(?:^|[;&|\n]\s*)(?:command\s+|env\s+)?(?:rm|unlink|rmdir)\s+[^\n]*(?:\b(?:sources|tests|data|package\.swift|project\.yml)\b|\.(?:swift|py|sqlite)\b)"#,
+            #"\bfind\b[^\n]*\s-(?:delete|exec|execdir|ok|okdir)\b"#,
+            #"\bxargs\s+(?:/bin/|command\s+)?(?:rm|unlink)\b"#,
+            #"\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*[fd]|checkout\s+--\s+\.|restore\s+(?:--staged\s+)?\.)"#,
+            #"\btruncate\s+-s\s*0\b"#
         ]
         return regexBlocked.contains { collapsed.range(of: $0, options: .regularExpression) != nil }
     }
@@ -1636,6 +1767,9 @@ enum PowerShellTools {
             || lower.contains("pytest")
             || lower.contains("unittest")
             || lower.contains("cargo ")
+            || lower.contains("-batchmode")
+            || lower.contains("unity.app/contents/macos/unity")
+        let isUnityCommand = lower.contains("-batchmode") || lower.contains("unity.app/contents/macos/unity")
         let effectiveTimeout = timeoutSeconds ?? (isLongRunning ? 180.0 : 45.0)
 
         let rtkBin = which("rtk")
@@ -1643,7 +1777,7 @@ enum PowerShellTools {
         let trimmedCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         let firstToken = trimmedCmd.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
         let isSimpleCommand = !trimmedCmd.isEmpty && !trimmedCmd.contains(where: { ";|&><$\n`".contains($0) })
-        let shouldWrap = wrapWithRTK && !rtkBin.isEmpty && firstToken != "rtk" && rtkCommands.contains(firstToken) && isSimpleCommand
+        let shouldWrap = wrapWithRTK && !isUnityCommand && !rtkBin.isEmpty && firstToken != "rtk" && rtkCommands.contains(firstToken) && isSimpleCommand
         let finalCmd = shouldWrap ? "rtk \(trimmedCmd)" : command
 
         let fm = FileManager.default
@@ -1698,6 +1832,12 @@ enum PowerShellTools {
             env.removeValue(forKey: k)
         }
         env["PATH"] = extendedEnvPath()
+        // Unity 6 Bee/Stevedore requires XDG_CACHE_HOME when launched from non-login GUI/sandbox environments.
+        if (env["XDG_CACHE_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            let xdgCache = fm.homeDirectoryForCurrentUser.appendingPathComponent(".cache").path
+            try? fm.createDirectory(atPath: xdgCache, withIntermediateDirectories: true)
+            env["XDG_CACHE_HOME"] = xdgCache
+        }
         p.environment = env
 
         let outPipe = Pipe()
@@ -1857,6 +1997,26 @@ enum PowerShellTools {
             return nil
         }
         let lowerPath = target.path.lowercased()
+        let lowerFileName = target.lastPathComponent.lowercased()
+        let blockedFileNames: Set<String> = [
+            ".secrets.key", ".secrets.vault", ".auth-token",
+            "mac-control.token", "config-journal-fingerprint.key",
+            "config-v4.json", "openclaw.json", "device.json", "device-auth.json",
+            "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+            ".netrc", ".git-credentials"
+        ]
+        if blockedFileNames.contains(lowerFileName) {
+            return nil
+        }
+        let lowerComponents = target.pathComponents.map { $0.lowercased() }
+        let blockedDirs: Set<String> = [".ssh", ".gnupg", ".aws", ".kube"]
+        if lowerComponents.contains(where: { blockedDirs.contains($0) }) {
+            return nil
+        }
+        let openClawIdentity = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw/identity")).path
+        if isPath(target.path, insideRoot: openClawIdentity) {
+            return nil
+        }
         let blockedPrefixes = [
             "/system", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib",
             "/library/launchdaemons", "/library/launchagents",
@@ -1866,13 +2026,13 @@ enum PowerShellTools {
             return nil
         }
 
-        let openClawRoot = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw")).path
         let openClawWorkspace = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw/workspace")).path
-        var allowedRoots: [String] = [wsURL.path]
-        if forWrite {
-            allowedRoots.append(openClawWorkspace)
-        } else {
-            allowedRoots.append(openClawRoot)
+        let openClawSkills = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw/skills")).path
+        let openClawAgents = canonicalURL(for: URL(fileURLWithPath: home).appendingPathComponent(".openclaw/agents")).path
+        var allowedRoots: [String] = [wsURL.path, openClawWorkspace]
+        if !forWrite {
+            allowedRoots.append(openClawSkills)
+            allowedRoots.append(openClawAgents)
             allowedRoots.append(canonicalURL(for: URL(fileURLWithPath: NSTemporaryDirectory())).path)
         }
         for extra in additionalAllowedRoots {
@@ -1935,16 +2095,21 @@ enum PowerShellTools {
     static func isReadOnlySafeShellCommand(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        let forbiddenMeta = [";", "&&", "||", "|", ">", "<", "$(", "`", "\n", "\r", "&"]
+        let forbiddenMeta = [";", "&&", "||", "|", ">", "<", "$", "`", "\n", "\r", "&"]
         if forbiddenMeta.contains(where: { trimmed.contains($0) }) {
             return false
         }
         let lower = trimmed.lowercased()
         let sensitiveMarkers = [
-            "~/.ssh", "/.ssh/", "~/.gnupg", "/.gnupg/", "~/.openclaw/identity",
-            ".auth-token", "config-v4.json",
-            "/etc/shadow", "/etc/passwd", "--output", "--pre=", "--pre ", "-o/", "-o ",
-            "-exec", "-delete", "--upload-pack", "--receive-pack"
+            "~/.ssh", "/.ssh/", "~/.gnupg", "/.gnupg/", "~/.aws", "/.aws/",
+            "~/.kube", "/.kube/", "~/.netrc", "/.netrc", ".git-credentials",
+            ".config/gh", "hosts.yml", "~/.openclaw/identity", "/.openclaw/identity",
+            ".auth-token", ".secrets.key", ".secrets.vault",
+            "mac-control.token", "config-journal-fingerprint.key",
+            "config-v4.json", "openclaw.json", "device.json", "device-auth.json",
+            "keychain", "/etc/shadow", "/etc/passwd", "--output", "--pre=", "--pre ",
+            "-o/", "-o ", "-exec", "-execdir", "-ok", "-okdir", "-delete",
+            "--upload-pack", "--receive-pack"
         ]
         if sensitiveMarkers.contains(where: { lower.contains($0) }) {
             return false
@@ -2124,10 +2289,22 @@ enum PowerShellTools {
                 searchRootPath = resolvedSub.path
             }
             let posixEscaped = shellSingleQuoted(query)
-            let cmd = which("rg").isEmpty
-                ? "grep -rnI --exclude-dir=.git --exclude-dir=.build --exclude-dir=build --exclude-dir=.venv --exclude-dir=venv --exclude-dir=node_modules --exclude-dir=.clawoffice-backups --exclude-dir=DerivedData --exclude-dir=graphify-out -F -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
-                : "rg -n --no-heading --fixed-strings --glob '!.git' --glob '!.build' --glob '!build' --glob '!.venv' --glob '!venv' --glob '!*/.venv/**' --glob '!.clawoffice-backups' --glob '!node_modules' --glob '!DerivedData' --glob '!graphify-out' --glob '!graphify-out/**' --glob '!*.png' --glob '!*.icns' -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
-            let res = await runCommand(cmd, workspacePath: searchRootPath, wrapWithRTK: false)
+            let useRg = !which("rg").isEmpty
+            let baseCmd: String
+            let fixedCmd: String
+            if useRg {
+                let ignores = "--glob '!.git' --glob '!.build' --glob '!build' --glob '!.venv' --glob '!venv' --glob '!*/.venv/**' --glob '!.clawoffice-backups' --glob '!node_modules' --glob '!DerivedData' --glob '!graphify-out' --glob '!graphify-out/**' --glob '!*.png' --glob '!*.icns'"
+                baseCmd = "rg -n --no-heading \(ignores) -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
+                fixedCmd = "rg -n --no-heading --fixed-strings \(ignores) -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
+            } else {
+                let excludes = "--exclude-dir=.git --exclude-dir=.build --exclude-dir=build --exclude-dir=.venv --exclude-dir=venv --exclude-dir=node_modules --exclude-dir=.clawoffice-backups --exclude-dir=DerivedData --exclude-dir=graphify-out"
+                baseCmd = "grep -rnIE \(excludes) -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
+                fixedCmd = "grep -rnI \(excludes) -F -- \(posixEscaped) . | head -n 60; ec=${pipestatus[1]}; [ $ec -eq 1 ] && exit 0 || exit $ec"
+            }
+            var res = await runCommand(baseCmd, workspacePath: searchRootPath, wrapWithRTK: false)
+            if !res.succeeded {
+                res = await runCommand(fixedCmd, workspacePath: searchRootPath, wrapWithRTK: false)
+            }
             if res.succeeded && (res.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || res.output.contains("(Çıktı yok · exit 0)")) {
                 return LocalToolResult(toolName: name, commandUsed: query, usedRTK: false, output: "Eşleşme bulunamadı.", succeeded: true, editRecord: nil)
             }
@@ -2206,7 +2383,7 @@ enum PowerShellTools {
                 oldSnippet = parts[1]
                 newSnippet = parts.dropFirst(2).joined(separator: "|||")
             }
-            guard let target = resolveSafeURL(relPath, workspacePath: workspacePath),
+            guard let target = resolveSafeURL(relPath, workspacePath: workspacePath, forWrite: true),
                   let current = try? String(contentsOf: target, encoding: .utf8) else {
                 return LocalToolResult(toolName: name, commandUsed: relPath, usedRTK: false, output: "Yamalanacak dosya okunamadı: \(relPath)", succeeded: false, editRecord: nil)
             }
@@ -2252,7 +2429,7 @@ enum PowerShellTools {
                     patchPairs.append((parts[1 + idx * 2], parts[2 + idx * 2]))
                 }
             }
-            guard let target = resolveSafeURL(relPath, workspacePath: workspacePath),
+            guard let target = resolveSafeURL(relPath, workspacePath: workspacePath, forWrite: true),
                   var workingContent = try? String(contentsOf: target, encoding: .utf8) else {
                 return LocalToolResult(toolName: name, commandUsed: relPath, usedRTK: false, output: "Çoklu yama dosyası okunamadı: \(relPath)", succeeded: false, editRecord: nil)
             }
@@ -2354,7 +2531,8 @@ enum PowerShellTools {
             return LocalToolResult(toolName: name, commandUsed: "restart_app", usedRTK: false, output: "Crims Office yeniden başlatılıyor...", succeeded: true, editRecord: nil)
 
         default:
-            return LocalToolResult(toolName: name, commandUsed: argument, usedRTK: false, output: "Bilinmeyen veya izin verilmeyen araç: '\(name)'.", succeeded: false, editRecord: nil)
+            let validHint = "Geçerli araçlar: `read_file`, `patch_file`, `write_file`, `multi_patch`, `list_dir`, `find_files`, `search_code`, `shell`, `git_status`, `git_diff`, `delegate`, `list_agents`, `hire_agent`, `dismiss_agent` (`AjanAdı` / `Ajan1,Ajan2` / `all`), `assign_task`, `create_plan`, `update_task`, `create_artifact`, `run_swarm`, `use_connector`, `browser_action`, `web_search`."
+            return LocalToolResult(toolName: name, commandUsed: argument, usedRTK: false, output: "Bilinmeyen veya izin verilmeyen araç: '\(name)'. \(validHint)", succeeded: false, editRecord: nil)
         }
     }
 
@@ -2532,6 +2710,24 @@ enum PowerShellTools {
         let wsPrefix = wsURL.path.hasSuffix("/") ? wsURL.path : wsURL.path + "/"
 
         if existed {
+            let ext = targetURL.pathExtension.lowercased()
+            let protectedCodeExts: Set<String> = ["swift", "py", "ts", "tsx", "js", "jsx", "cs", "shader", "hlsl", "asmdef", "csproj", "yml", "yaml", "toml", "html"]
+            if protectedCodeExts.contains(ext),
+               let existingBytes = (try? fm.attributesOfItem(atPath: targetURL.path))?[.size] as? NSNumber {
+                let origSize = existingBytes.intValue
+                let newTrimmed = newContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                let newBytes = newContent.utf8.count
+                if origSize >= 500 && (newTrimmed.isEmpty || newBytes * 5 < origSize) {
+                    return LocalToolResult(
+                        toolName: "write_file",
+                        commandUsed: relPath,
+                        usedRTK: false,
+                        output: "Koruma engeli: Mevcut kaynak dosya (\(relPath), \(origSize) B) write_file ile %80+ küçültülemez veya boşaltılamaz. Mevcut kodu silmeden geliştirmek için `patch_file` kullanın.",
+                        succeeded: false,
+                        editRecord: nil
+                    )
+                }
+            }
             originalPosixPerms = (try? fm.attributesOfItem(atPath: targetURL.path))?[.posixPermissions]
             let home = fm.homeDirectoryForCurrentUser.path
             let backupDir: URL

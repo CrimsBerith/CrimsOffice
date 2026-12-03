@@ -17,6 +17,8 @@ struct OfficeFloorView: View {
     @State private var workspaceVerifyStatus: String = ""
     @State private var isRunningQuickVerify = false
     @State private var walkDestinationMarker: (point: CGPoint, accentHex: String, id: UUID)? = nil
+    @State private var newProjectNameDraft: String = ""
+    @State private var newProjectPlatform: AppPlatformKind = .iosSwiftUI
 
     private enum PendingSystemAction: Identifiable {
         case selfRebuild
@@ -348,6 +350,22 @@ struct OfficeFloorView: View {
                     .buttonStyle(.plain)
                     .help("Ajan düğümlerini AI çalışma bölgeleri arasında yönlendir")
 
+                    Button {
+                        engine.startFreshSession()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Text("Temizle")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .liquidGlassCapsule(interactive: false)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Temiz oturum başlat (sohbet ve görev geçmişi temizlenir; sağlayıcılar, Keychain anahtarları ve SQLite bilgi tabanı korunur)")
+
                     if !engine.lastFailoverNotice.isEmpty || engine.failoverEventCount > 0 {
                         statusPill(
                             engine.lastFailoverNotice.isEmpty ? "Devralma (\(engine.failoverEventCount))" : engine.lastFailoverNotice,
@@ -465,7 +483,7 @@ struct OfficeFloorView: View {
                 .controlSize(.small)
             }
 
-            if !workspaceVerifyStatus.isEmpty {
+                if !workspaceVerifyStatus.isEmpty {
                 ScrollView {
                     Text(workspaceVerifyStatus)
                         .font(.system(size: 10, design: .monospaced))
@@ -475,9 +493,87 @@ struct OfficeFloorView: View {
                 .padding(6)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             }
+
+            Divider()
+
+            // SQLite3 Kayıtlı Projeler Değiştirici
+            if !engine.projects.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Kayıtlı Projeler (SQLite İzolasyonu · \(engine.projects.count))")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(engine.projects.prefix(8)) { proj in
+                                let isCurrent = proj.id == engine.currentProjectId
+                                Button {
+                                    engine.switchProject(proj)
+                                    workspaceVerifyStatus = "Proje aktif: \(proj.name) [\(proj.platformKind.displayLabel)]"
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: proj.platformKind.systemImage)
+                                            .font(.caption)
+                                            .foregroundStyle(isCurrent ? .cyan : .secondary)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(proj.name)
+                                                .font(.caption.bold())
+                                                .lineLimit(1)
+                                            Text("\(proj.platformKind.displayLabel) · \(proj.rootPath)")
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        if isCurrent {
+                                            Text("AKTİF")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                                .background(Color.cyan.opacity(0.22), in: Capsule())
+                                                .foregroundStyle(.cyan)
+                                        }
+                                    }
+                                    .padding(6)
+                                    .background(isCurrent ? Color.cyan.opacity(0.10) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 130)
+                }
+            }
+
+            Divider()
+
+            // Yeni Uygulama Projesi Başlat (/Volumes/DATA/Builds/<ad>)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Yeni Uygulama Projesi Oluştur")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    TextField("Uygulama adı (ör. FitPulse)...", text: $newProjectNameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    Picker("Platform", selection: $newProjectPlatform) {
+                        ForEach(AppPlatformKind.allCases.filter { $0 != .generic }) { kind in
+                            Text(kind.displayLabel).tag(kind)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                    Button("Oluştur") {
+                        let res = engine.createAndSwitchProject(name: newProjectNameDraft, platform: newProjectPlatform)
+                        workspaceVerifyStatus = res.0 ? "✅ Proje başlatıldı: \(res.1)" : "⚠️ \(res.1)"
+                        if res.0 { newProjectNameDraft = "" }
+                    }
+                    .liquidGlassButton(prominent: true, tint: .mint)
+                    .controlSize(.small)
+                    .disabled(newProjectNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
         .padding(14)
-        .frame(width: 440)
+        .frame(width: 470)
     }
 
     private var editsRollbackPopoverContent: some View {

@@ -131,6 +131,25 @@ enum CognitiveOrchestrator: Sendable {
         return words.allSatisfy { casualLexicon.contains($0) }
     }
 
+    /// Detects pure office/team/model/status control requests without file paths or coding terms so prompts stay fast and concise.
+    static func isTeamOrOfficeControlPrompt(_ prompt: String) -> Bool {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 140 else { return false }
+        let codeIndicators = CharacterSet(charactersIn: "/\\.`{}[]()_$#@")
+        guard trimmed.rangeOfCharacter(from: codeIndicators) == nil else { return false }
+        let lower = trimmed.lowercased()
+        let codeWords = [
+            ".swift", ".py", ".ts", ".js", ".json", ".sql", "dosya", "kod", "satır", "derle", "compile",
+            "build", "test", "bug", "hata ayıkla", "mimari", "refactor", "git", "diff", "tarayıcı", "browser"
+        ]
+        guard !codeWords.contains(where: { lower.contains($0) }) else { return false }
+        let officeTargets = [
+            "ajan", "ekip", "agent", "işten", "cikar", "çıkar", "çıkart", "kov", "sil", "arşivle",
+            "listele", "kim var", "işe al", "hire", "dismiss", "temizle", "oturum", "sağlayıcı", "model"
+        ]
+        return officeTargets.contains(where: { lower.contains($0) })
+    }
+
     static func shouldEngageQuantumSuperposition(
         mode: CognitiveReasoningMode,
         prompt: String,

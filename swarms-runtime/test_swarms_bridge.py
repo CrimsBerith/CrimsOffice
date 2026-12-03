@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
 from unittest.mock import patch
 
@@ -146,7 +147,10 @@ class SwarmsBridgeTests(unittest.TestCase):
         self.assertEqual(sb.choose_auto_swarm_type("Tek ajan görevi", 1), "SequentialWorkflow")
         self.assertEqual(sb.choose_auto_swarm_type("Artı ve eksi yönleri tartış", 3), "DebateWithJudge")
         self.assertEqual(sb.choose_auto_swarm_type("Paralel sentez çıkar", 2), "MixtureOfAgents")
-        self.assertEqual(sb.choose_auto_swarm_type("Mimari sprint planı yap", 3), "HierarchicalSwarm")
+        self.assertEqual(sb.choose_auto_swarm_type("Mimari sprint planı yap", 3), "MixtureOfAgents")
+        self.assertEqual(sb.choose_auto_swarm_type("Hiyerarşik görev dağıtımı yap", 3), "HierarchicalSwarm")
+        self.assertEqual(sb.choose_auto_swarm_type("Modülü geliştir ve denetle", 3), "MixtureOfAgents")
+        self.assertEqual(sb.choose_auto_swarm_type("Adım adım sırayla kur", 3), "SequentialWorkflow")
 
     def test_resilient_llm_cross_provider_failover_skips_auth_failed_provider(self) -> None:
         spec = sb.AgentSpec(
@@ -714,7 +718,7 @@ class SwarmsBridgeTests(unittest.TestCase):
         self.assertAlmostEqual(sonnet_usd, 1.65, places=2)
 
     def test_v8_ipc_contract_blackboard_rag_zdr_and_version(self) -> None:
-        self.assertEqual(sb.BRIDGE_VERSION, "2026.11.30.2")
+        self.assertEqual(sb.BRIDGE_VERSION, "2026.12.03.1")
         p_or = sb.ProviderSpec(
             kind="openRouter",
             name="OpenRouter",
@@ -819,6 +823,279 @@ class SwarmsBridgeTests(unittest.TestCase):
         with self.assertRaises(sb.SwarmCancelledError) as ctx:
             director_agent.llm.run("Devam et")
         self.assertIn("BudgetGuard", str(ctx.exception))
+
+    def test_order_candidates_respects_primary_for_locked_with_fallback(self) -> None:
+        sb.RUNTIME_TRACKER.clear()
+        try:
+            evren = sb.ProviderSpec(
+                kind="evren",
+                name="EVREN",
+                base_url="https://evren.example/v1",
+                api_key="evren-key",
+            )
+            openrouter = sb.ProviderSpec(
+                kind="openRouter",
+                name="OpenRouter",
+                base_url="https://openrouter.ai/api/v1",
+                api_key="or-key",
+            )
+            primary_busy = (evren, "deepseek-v4.1-flash")
+            backup_idle = (openrouter, "qwen/qwen3-coder")
+            sb.RUNTIME_TRACKER.begin_in_flight(evren, "deepseek-v4.1-flash")
+
+            # LockedWithFallback keeps busy healthy primary FIRST (no unnecessary model hijacking)
+            ordered_sticky = sb.RUNTIME_TRACKER.order_candidates(
+                [primary_busy, backup_idle], respect_primary_order=True
+            )
+            self.assertEqual(ordered_sticky, [primary_busy, backup_idle])
+
+            # Only when primary actually fails / enters cooldown does backup take over
+            sb.RUNTIME_TRACKER.end_in_flight(evren, "deepseek-v4.1-flash")
+            sb.RUNTIME_TRACKER.mark_failure(evren, "deepseek-v4.1-flash", RuntimeError("503 Service Unavailable"))
+            ordered_after_err = sb.RUNTIME_TRACKER.order_candidates(
+                [primary_busy, backup_idle], respect_primary_order=True
+            )
+            self.assertEqual(ordered_after_err, [backup_idle, primary_busy])
+        finally:
+            sb.RUNTIME_TRACKER.clear()
+
+    def test_cloud_provider_high_concurrency_and_parallel_readonly_tools(self) -> None:
+        import tempfile, time
+        from pathlib import Path
+
+        openrouter = sb.ProviderSpec(
+            kind="openRouter",
+            name="OpenRouter",
+            base_url="https://openrouter.ai/api/v1",
+            api_key="or-key",
+        )
+        kilo = sb.ProviderSpec(
+            kind="kilo",
+            name="Kilo Gateway",
+            base_url="https://api.kilo.ai/api/gateway",
+            api_key="kilo-key",
+        )
+        evren = sb.ProviderSpec(
+            kind="evren",
+            name="EVREN",
+            base_url="https://evren.example/v1",
+            api_key="evren-key",
+        )
+        cli = sb.ProviderSpec(
+            kind="antigravityCLI",
+            name="Antigravity CLI",
+            base_url="agy",
+        )
+        zai = sb.ProviderSpec(kind="zai", name="Z.ai", base_url="https://api.z.ai/api/paas/v4", api_key="z-key")
+        nvidia = sb.ProviderSpec(kind="nvidia", name="NVIDIA", base_url="https://integrate.api.nvidia.com/v1", api_key="n-key")
+        cerebras = sb.ProviderSpec(kind="cerebras", name="Cerebras", base_url="https://api.cerebras.ai/v1", api_key="c-key")
+        gemini_native = sb.ProviderSpec(kind="gemini", name="Gemini", base_url="https://generativelanguage.googleapis.com/v1beta", api_key="g-key")
+        gemini_oai = sb.ProviderSpec(kind="gemini", name="Gemini OAI", base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key="g-key")
+
+        self.assertEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(zai), 1)
+        self.assertEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(nvidia), 12)
+        self.assertEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(cerebras), 10)
+        self.assertGreaterEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(openrouter), 4)
+        self.assertGreaterEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(kilo), 8)
+        self.assertEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(cli), 3)
+        self.assertEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(evren), 3)
+        self.assertTrue(sb._is_gemini_provider(gemini_native))
+        self.assertFalse(sb._is_gemini_provider(gemini_oai))
+
+        # Verify parallel read-only bridge local tools run concurrently instead of serial sum
+        with tempfile.TemporaryDirectory() as ws:
+            for i in range(4):
+                Path(ws, f"f{i}.txt").write_text(f"hello {i}\n", encoding="utf-8")
+            calls_seen = 0
+            orig_exec = sb._execute_bridge_local_tool
+            orig_call_http = sb.ResilientSwarmsLLM._call_http_provider
+
+            def slow_read(name, argument, workspace_path, allow_local_edits, telemetry):
+                if name == "read_file":
+                    time.sleep(0.18)
+                return orig_exec(name, argument, workspace_path, allow_local_edits, telemetry)
+
+            def fake_http(self_llm, prov, model, task=None, messages=None):
+                nonlocal calls_seen
+                calls_seen += 1
+                if calls_seen == 1:
+                    return "\n".join(f'<tool name="read_file">f{i}.txt</tool>' for i in range(4))
+                return "parallel reads done"
+
+            sb._execute_bridge_local_tool = slow_read
+            sb.ResilientSwarmsLLM._call_http_provider = fake_http
+            try:
+                spec = sb.AgentSpec(
+                    name="Reader",
+                    title="Araştırmacı",
+                    model_name="or-model",
+                    provider=openrouter,
+                    enable_local_tools=True,
+                )
+                llm = sb.ResilientSwarmsLLM(spec, workspace_path=ws)
+                t0 = time.monotonic()
+                out = llm._call_http_with_workspace_tools(openrouter, "or-model", task="read", messages=[])
+                elapsed = time.monotonic() - t0
+                self.assertEqual(out, "parallel reads done")
+                # 4 x 0.18s in parallel should complete well under 0.50s (serial would be >= 0.72s)
+                self.assertLess(elapsed, 0.55)
+            finally:
+                sb._execute_bridge_local_tool = orig_exec
+                sb.ResilientSwarmsLLM._call_http_provider = orig_call_http
+
+    def test_streaming_cancel_aborts_immediately_and_agy_sets_xdg_cache_home(self) -> None:
+        prov = sb.ProviderSpec(
+            kind="evren",
+            name="EVREN",
+            base_url="https://evren-llmapi.ssyz.org.tr/v1",
+            api_key="evren-test-key",
+            model_name="deepseek-v4.1-flash",
+        )
+        spec = sb.AgentSpec(name="StreamTest", title="Dev", model_name="deepseek-v4.1-flash", provider=prov)
+        cancel_flag = False
+        closed = False
+
+        class FakeDelta:
+            def __init__(self, content: str):
+                self.content = content
+
+        class FakeChoice:
+            def __init__(self, content: str):
+                self.delta = FakeDelta(content)
+
+        class FakeChunk:
+            def __init__(self, content: str, usage=None):
+                self.choices = [FakeChoice(content)]
+                self.usage = usage
+
+        class CancelableStream:
+            def __iter__(self):
+                nonlocal cancel_flag
+                yield FakeChunk("part1 ")
+                cancel_flag = True
+                yield FakeChunk("part2")
+
+            def close(self):
+                nonlocal closed
+                closed = True
+
+        llm = sb.ResilientSwarmsLLM(spec, cancel_check=lambda: cancel_flag)
+        import litellm
+        with patch.object(litellm, "completion", return_value=CancelableStream()):
+            with self.assertRaises(sb.SwarmCancelledError):
+                llm._call_http_provider(prov, "deepseek-v4.1-flash", task="hi", messages=[])
+        self.assertTrue(closed, "Cancelled stream must close response cleanly")
+
+        # Non-cancelled stream accumulates content & usage
+        cancel_flag = False
+        closed = False
+        usage_chunk = {"prompt_tokens": 10, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 3}}
+        chunks = [FakeChunk("<think>x</think>Selam "), FakeChunk("Dünya", usage=usage_chunk)]
+        with patch.object(litellm, "completion", return_value=iter(chunks)):
+            out = llm._call_http_provider(prov, "deepseek-v4.1-flash", task="hi", messages=[])
+        self.assertEqual(out, "Selam Dünya")
+        self.assertEqual(llm.usage["input_tokens"], 10)
+        self.assertEqual(llm.usage["cached_tokens"], 3)
+
+        # AntigravityCLILLM sets XDG_CACHE_HOME automatically when absent
+        captured_env = {}
+
+        class FakeProc:
+            returncode = 0
+            stdout = None
+            stderr = None
+            def poll(self):
+                return 0
+            def communicate(self):
+                return (json.dumps({"status": "SUCCESS", "response": "AGY_OK"}), "")
+
+        def fake_popen(args, **kwargs):
+            captured_env.update(kwargs.get("env") or {})
+            return FakeProc()
+
+        with patch.object(sb, "resolve_agy_binary", return_value="/usr/bin/true"), \
+             patch.dict("os.environ", {"XDG_CACHE_HOME": ""}, clear=False), \
+             patch.object(sb.subprocess, "Popen", side_effect=fake_popen):
+            cli = sb.AntigravityCLILLM(model_name="gemini-4-hydrogen-medium")
+            self.assertEqual(cli.run(task="test"), "AGY_OK")
+        self.assertTrue(captured_env.get("XDG_CACHE_HOME", "").endswith("/.cache"))
+
+        # Interruptible HTTP wrapper aborts blocked call fast and run_swarm_sync skips fallback on cancelled AgentLLMError
+        import threading
+        cancelled_run = False
+
+        def slow_blocking_completion(**kwargs):
+            time.sleep(3.0)
+            return None
+
+        def trigger_cancel():
+            nonlocal cancelled_run
+            time.sleep(0.2)
+            cancelled_run = True
+
+        llm_blocked = sb.ResilientSwarmsLLM(spec, cancel_check=lambda: cancelled_run)
+        t_bg = threading.Thread(target=trigger_cancel, daemon=True)
+        t_bg.start()
+        t_start = time.monotonic()
+        with patch.object(litellm, "completion", side_effect=slow_blocking_completion):
+            with self.assertRaises(sb.SwarmCancelledError):
+                llm_blocked._call_http_provider(prov, "deepseek-v4.1-flash", task="slow", messages=[])
+        abort_elapsed = time.monotonic() - t_start
+        self.assertLess(abort_elapsed, 1.2, f"Blocked HTTP call should abort promptly on cancel, took {abort_elapsed:.2f}s")
+
+        # Cancelled AgentLLMError must raise SwarmCancelledError cleanly instead of falling back to RoundRobin
+        req = sb.SwarmRunRequest(
+            task="Test cancel bypass",
+            swarm_type="SequentialWorkflow",
+            max_loops=1,
+            agents=[spec],
+        )
+        run_state = sb.RunState(run_id="r-cancel-fast", swarm_type="SequentialWorkflow", task_preview="Test", agent_names=["StreamTest"], cancelled=True)
+        calls = 0
+
+        def fake_router_cancel(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("Agent 'StreamTest': failed: Swarm görevi kullanıcı tarafından iptal edildi.")
+
+        with patch.object(sb, "SwarmRouter") as mock_router:
+            mock_router.return_value.run.side_effect = fake_router_cancel
+            with self.assertRaises(sb.SwarmCancelledError):
+                sb.run_swarm_sync(req, run_state)
+        self.assertEqual(calls, 1, "Cancelled run must never trigger RoundRobin fallback retry")
+
+    def test_bridge_path_hardening_and_new_free_providers(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as ws:
+            (Path(ws) / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+            (Path(ws) / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+            (Path(ws) / ".secrets.key").write_text("secret", encoding="utf-8")
+            (Path(ws) / ".auth-token").write_text("tok", encoding="utf-8")
+            (Path(ws) / "Sources").mkdir(exist_ok=True)
+            (Path(ws) / "Sources" / "app.py").write_text("print(1)\n", encoding="utf-8")
+
+            self.assertIsNone(sb._safe_resolve_workspace_path(ws, ".git/config"))
+            self.assertIsNone(sb._safe_resolve_workspace_path(ws, ".git/hooks/pre-commit"))
+            self.assertIsNone(sb._safe_resolve_workspace_path(ws, ".secrets.key"))
+            self.assertIsNone(sb._safe_resolve_workspace_path(ws, ".auth-token"))
+            self.assertIsNone(sb._safe_resolve_workspace_path(ws, "../outside.txt"))
+            self.assertIsNotNone(sb._safe_resolve_workspace_path(ws, "Sources/app.py"))
+
+            out = sb._execute_bridge_local_tool("write_file", ".git/hooks/pre-commit|||#!/bin/sh\n", ws, True, None)
+            self.assertIn("Güvenlik engeli", out)
+
+        for kind, model in [
+            ("opencodeZen", "deepseek-v4.1-flash-free"),
+            ("opencodeZen", "big-pickle"),
+            ("routeway", "gemma-4-26b-a4b-it-chimerax:free"),
+            ("pollinations", "openai-fast"),
+            ("ovhcloud", "Mistral-Small-3.2-24B-Instruct-2506"),
+        ]:
+            prov = sb.ProviderSpec(kind=kind, name=kind, base_url="https://example.test/v1")
+            self.assertGreaterEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(prov), 4)
+            self.assertEqual(sb.estimate_usage_usd(kind, model, 10000, 5000), 0.0)
 
 
 if __name__ == "__main__":

@@ -315,6 +315,14 @@ extension OfficeEngine {
             if !allowFileWrites && (conn.transport == .mcpStdio || conn.transport == .cliBridge) {
                 return ("Güvenlik ayarı: Yerel süreç çalıştıran \(conn.transport.rawValue) connector'ı salt-okunur modda kapalı.", false, false)
             }
+            if !allowFileWrites && conn.transport == .restAPI {
+                let firstWord = action.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).first.map { String($0).uppercased() } ?? ""
+                let mutatingVerbs: Set<String> = ["POST", "PUT", "PATCH", "DELETE"]
+                let hasMutatingBody = !jsonArg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && firstWord != "GET" && firstWord != "HEAD"
+                if mutatingVerbs.contains(firstWord) || hasMutatingBody {
+                    return ("Güvenlik ayarı: Salt-okunur modda REST yazma/silme isteği (\(firstWord.isEmpty ? "POST" : firstWord)) kapalı.", false, false)
+                }
+            }
             let res = await ConnectorAndGitHubService.executeConnectorActionDetailed(
                 connector: conn,
                 action: action,
@@ -594,7 +602,7 @@ extension OfficeEngine {
             return (lines.joined(separator: "\n"), true, false)
 
         case "run_swarm":
-            let parts = argument.components(separatedBy: "|||").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let parts = PowerShellTools.splitToolPipeArguments(argument).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let knownTypes = Set(SwarmsTopology.allCases.map { $0.rawValue.lowercased() })
             let swarmType: String
             let taskText: String
@@ -629,6 +637,15 @@ extension OfficeEngine {
                 : agents.filter { requestedNames.contains($0.name.lowercased()) }
             if participants.isEmpty { participants = agents }
 
+            if participants.count < 2 && requestedNames.isEmpty {
+                participants = ensureComplementaryTeam(
+                    for: participants,
+                    requester: agents.first(where: { $0.id == agentId }),
+                    minimumCount: 2,
+                    targetCount: 3
+                )
+            }
+
             if participants.count >= 2 {
                 for i in 0..<(participants.count - 1) {
                     showBeam(from: participants[i].id, to: participants[i + 1].id, label: "🐝 \(swarmType)", accentHex: participants[i].accentHex, duration: 5.5)
@@ -661,7 +678,7 @@ extension OfficeEngine {
                 retryPolicy: SwarmsRetryPolicy(maxRetries: 3, initialDelay: 1.0, multiplier: 2.0),
                 blackboardSummary: blackboard.snapshotSummary(),
                 ragSnippets: ragHits.map { "[\($0.source)] \(String($0.snippet.prefix(500)))" },
-                budgetMaxUSD: budgetPolicy.maxTaskUSD,
+                budgetMaxUSD: 0.0,
                 enableZDR: enableZDR
             )
             do {

@@ -83,6 +83,8 @@ final class ClawOfficeAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ConfigStore.shared.flush()
+        MemoryIndexService.shared.checkpointWAL()
+        _ = ProcessSupervisor.shared.reapStaleProcessesOnStartup()
     }
 }
 

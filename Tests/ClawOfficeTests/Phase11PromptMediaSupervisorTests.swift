@@ -66,14 +66,19 @@ final class Phase11PromptMediaSupervisorTests: XCTestCase {
         XCTAssertNil(blocks?.last?["cache_control"], "Dinamik Blok 3 cache_control taşımamalı")
     }
 
-    // 2. Constant 13-tool JSON schema + invoke_deferred_tool unwrap
+    // 2. Static promoted JSON schema (preserving KV prefix cache) + invoke_deferred_tool unwrap
     func testCoreToolDefinitionsExact13AndInvokeDeferredUnwrap() {
-        XCTAssertEqual(PowerShellTools.coreToolDefinitions.count, 13)
+        XCTAssertEqual(PowerShellTools.coreToolDefinitions.count, 20)
         let names = PowerShellTools.coreToolDefinitions.compactMap {
             ($0["function"] as? [String: Any])?["name"] as? String
         }
         XCTAssertTrue(names.contains("memory_fetch"))
         XCTAssertTrue(names.contains("invoke_deferred_tool"))
+        XCTAssertTrue(names.contains("hire_agent"))
+        XCTAssertTrue(names.contains("run_swarm"))
+        XCTAssertTrue(names.contains("create_plan"))
+        XCTAssertTrue(names.contains("assign_task"))
+        XCTAssertTrue(names.contains("dismiss_agent"))
 
         let jsonWrapped = ParsedToolCall(
             name: "invoke_deferred_tool",

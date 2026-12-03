@@ -7,6 +7,28 @@ import Vision
 final class CapabilityBridgeService: @unchecked Sendable {
     static let shared = CapabilityBridgeService()
 
+    private static let ssrfSafeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        return URLSession(configuration: cfg, delegate: SSRFRedirectGuardDelegate(), delegateQueue: nil)
+    }()
+
+    private final class SSRFRedirectGuardDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            if let nextURL = request.url,
+               BrowserAutomationService.validateBrowserURL(nextURL, allowLocalNetwork: false).allowed {
+                completionHandler(request)
+            } else {
+                completionHandler(nil)
+            }
+        }
+    }
+
     struct SkillSecurityVerdict: Equatable, Sendable {
         var allowed: Bool
         var warnings: [String]
@@ -112,7 +134,7 @@ final class CapabilityBridgeService: @unchecked Sendable {
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("CrimsOffice-macOS/4.0", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (data, _) = try await ssrfSafeSession.data(for: req)
             let plain = stripHTMLTags(String(decoding: data, as: UTF8.self))
             let redacted = SecretRedactor.redactOutbound(plain, knownSecrets: knownSecrets).redacted
             let clipped = String(redacted.prefix(3500))
@@ -161,7 +183,7 @@ final class CapabilityBridgeService: @unchecked Sendable {
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("CrimsOffice-macOS/4.0", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await ssrfSafeSession.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard (200...299).contains(code) else {
                 return (false, "HTTP \(code): \(url.absoluteString)")
@@ -220,6 +242,103 @@ final class CapabilityBridgeService: @unchecked Sendable {
             return (true, "[macOS Vision OCR (\(safeURL.lastPathComponent))]\n\(ocr)")
         }
         return (false, "Görsel üzerinde okunabilir metin bulunamadı ve aktif görsel yetenekli (vision) sağlayıcı yok.")
+    }
+
+    // MARK: - Image Generation Bridge (OpenAI / Gemini / HF Free / Deterministic Brand PNG)
+
+    static func generateImage(
+        prompt: String,
+        outputPath: String,
+        workspacePath: String,
+        providers: [APIProviderConfig],
+        knownSecrets: [String] = []
+    ) async -> (succeeded: Bool, savedPath: String?, output: String) {
+        let cleanPrompt = SecretRedactor.redact(prompt, knownSecrets: knownSecrets).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPrompt.isEmpty else {
+            return (false, nil, "Görsel üretim açıklaması (`prompt`) boş olamaz.")
+        }
+        let targetRel = outputPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "assets/generated-\(Int(Date().timeIntervalSince1970)).png"
+            : outputPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let safeURL = PowerShellTools.resolveSafeURL(targetRel, workspacePath: workspacePath, forWrite: true) else {
+            return (false, nil, "Hedef görsel yolu çalışma alanı dışında: \(targetRel)")
+        }
+
+        var generatedData: Data? = nil
+        var sourceLabel = "Yerel CoreGraphics Marka Üreteci"
+
+        // 1. Try Hugging Face Inference FLUX (cardless free if configured) or OpenAI Image if enabled
+        if let hfProv = providers.first(where: { $0.isEnabled && $0.isConfigured && $0.kind == .huggingface }) {
+            let endpoint = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+            if let url = URL(string: endpoint),
+               let payload = try? JSONSerialization.data(withJSONObject: ["inputs": cleanPrompt]) {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 35
+                req.setValue("Bearer \(hfProv.apiKey)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = payload
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   data.count > 1024 {
+                    generatedData = data
+                    sourceLabel = "Hugging Face FLUX.1-schnell"
+                }
+            }
+        }
+
+        if generatedData == nil,
+           let openAIProv = providers.first(where: { $0.isEnabled && $0.isConfigured && $0.kind == .openai }) {
+            let base = openAIProv.normalizedBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if let url = URL(string: "\(base)/images/generations"),
+               let payload = try? JSONSerialization.data(withJSONObject: [
+                "model": "gpt-image-1",
+                "prompt": cleanPrompt,
+                "size": "1024x1024",
+                "response_format": "b64_json"
+               ]) {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 40
+                req.setValue("Bearer \(openAIProv.apiKey)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = payload
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let arr = json["data"] as? [[String: Any]],
+                   let b64 = arr.first?["b64_json"] as? String,
+                   let decoded = Data(base64Encoded: b64) {
+                    generatedData = decoded
+                    sourceLabel = "OpenAI gpt-image-1"
+                }
+            }
+        }
+
+        // 2. Clean zero-dependency CoreGraphics fallback so App Studio icons/hero cards always materialize reliably
+        if generatedData == nil {
+            generatedData = AppIconFactory.renderDeterministicBrandPNG(appName: cleanPrompt)
+        }
+        guard let rawPNG = generatedData else {
+            return (false, nil, "Görsel baytları oluşturulamadı.")
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: safeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try rawPNG.write(to: safeURL, options: .atomic)
+            var extraNote = ""
+            let lowPath = safeURL.path.lowercased()
+            if lowPath.contains("appicon") {
+                let iconRes = AppIconFactory.generateAppIconSet(
+                    fromSourceData: rawPNG,
+                    appIconSetURL: safeURL.deletingLastPathComponent().appendingPathComponent("Assets.xcassets/AppIcon.appiconset", isDirectory: true)
+                )
+                if iconRes.succeeded { extraNote = " + \(iconRes.message)" }
+            }
+            return (true, safeURL.path, "[generate_image · \(sourceLabel)] Kaydedildi: `\(safeURL.path)` (\(rawPNG.count) bayt)\(extraNote)")
+        } catch {
+            return (false, nil, "Görsel kaydedilemedi: \(error.localizedDescription)")
+        }
     }
 
     /// On-device macOS Vision OCR (`VNRecognizeTextRequest`) fallback for text/error screenshots without cloud Vision.
@@ -304,6 +423,9 @@ final class CapabilityBridgeService: @unchecked Sendable {
         guard !cleanCode.isEmpty else {
             return (false, "Hata: Çalıştırılacak kod boş.")
         }
+        if PowerShellTools.isBlockedShellCommand(cleanCode) {
+            return (false, "Güvenlik engeli: Sandbox içinde yasaklı sistem/yıkıcı komut deseni engellendi.")
+        }
         let ext: String
         let execPath: String
         let argsPrefix: [String]
@@ -340,13 +462,65 @@ final class CapabilityBridgeService: @unchecked Sendable {
             return (false, "Sandbox dosyası yazılamadı: \(error.localizedDescription)")
         }
 
+        let sandboxRealPath = scriptURL.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let modCacheURL = tmpSandbox.appendingPathComponent("modcache", isDirectory: true)
+        try? fm.createDirectory(at: modCacheURL, withIntermediateDirectories: true)
+        let modCacheRealPath = modCacheURL.resolvingSymlinksInPath().path
+        var langArgs = argsPrefix
+        if ext == "swift" {
+            langArgs += ["-module-cache-path", modCacheRealPath]
+        }
+        langArgs.append(scriptURL.path)
+
+        let sandboxExecBin = "/usr/bin/sandbox-exec"
+        let home = fm.homeDirectoryForCurrentUser.path
+        let quotedPathEscape: (String) -> String = {
+            $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        }
+        let innerCmd: String
+        if fm.isExecutableFile(atPath: sandboxExecBin) {
+            let profileURL = tmpSandbox.appendingPathComponent("policy.sb")
+            let profileRealPath = sandboxRealPath + "/policy.sb"
+            let profile = """
+            (version 1)
+            (allow default)
+            (deny network*)
+            (deny file-write* (regex #".*"))
+            (allow file-write*
+                (subpath "\(quotedPathEscape(sandboxRealPath))")
+                (literal "/dev/null")
+                (literal "/dev/dtracehelper")
+                (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db-")
+            )
+            (deny file-write* (literal "\(quotedPathEscape(profileRealPath))"))
+            (deny file-read*
+                (subpath "\(quotedPathEscape(home + "/.ssh"))")
+                (subpath "\(quotedPathEscape(home + "/.gnupg"))")
+                (subpath "\(quotedPathEscape(home + "/.aws"))")
+                (subpath "\(quotedPathEscape(home + "/.kube"))")
+                (subpath "\(quotedPathEscape(home + "/.openclaw/identity"))")
+                (regex #".*/\\.secrets\\.(key|vault)$")
+                (regex #".*/\\.auth-token$")
+                (regex #".*/mac-control\\.token$")
+                (regex #".*/openclaw\\.json$")
+                (regex #".*/config-v4\\.json$")
+            )
+            """
+            try? profile.write(to: profileURL, atomically: true, encoding: .utf8)
+            let cmdArgs = ["-f", profileURL.path, execPath] + langArgs
+            innerCmd = "TMPDIR=\(PowerShellTools.shellSingleQuoted(sandboxRealPath)) " + ([sandboxExecBin] + cmdArgs).map(PowerShellTools.shellSingleQuoted).joined(separator: " ")
+        } else {
+            innerCmd = "TMPDIR=\(PowerShellTools.shellSingleQuoted(sandboxRealPath)) " + ([execPath] + langArgs).map(PowerShellTools.shellSingleQuoted).joined(separator: " ")
+        }
+
         let res = await PowerShellTools.runCommand(
-            "\(PowerShellTools.shellSingleQuoted(execPath)) \((argsPrefix + [PowerShellTools.shellSingleQuoted(scriptURL.path)]).joined(separator: " "))",
+            innerCmd,
             workspacePath: tmpSandbox.path,
             wrapWithRTK: false,
             timeoutSeconds: min(max(2, timeoutSeconds), 20)
         )
-        let clipped = String(res.output.prefix(8000))
+        let redacted = SecretRedactor.redact(res.output)
+        let clipped = String(redacted.prefix(8000))
         return (res.succeeded, clipped.isEmpty ? "(Çıktı yok)" : clipped)
     }
 
@@ -365,6 +539,10 @@ final class CapabilityBridgeService: @unchecked Sendable {
             ("grounded_web_search", "Canlı web araması (Gemini Google Search / Claude Web Search / fallback)"),
             ("fetch_url_context", "SSRF korumalı URL içerik okuma & özetleme"),
             ("analyze_media", "Görsel/ek dosya boyutlandırma + vision model analizi"),
+            ("generate_image", "Görsel/ikon PNG üretimi (HuggingFace/OpenAI + yerel CoreGraphics fallback)"),
+            ("generate_app_icon", "1024px kaynak veya monogramdan Apple AppIcon.appiconset + Web favicon paketi üretir"),
+            ("scaffold_app_project", "9 platform (ios_swiftui, ios_game_spritekit, ios_game_realitykit, unity_mobile, macos_swiftui, web_fullstack, react_native_expo, flutter_mobile, android_native) için starter iskelet kurar"),
+            ("run_runtime_qa", "Canlı Web/iOS Simülatör açıp 390px/1280px ekran görüntüsü, JS/log telemetrisi ve Vision 10 puan QA çalıştırır"),
             ("escalate_to_architect", "Derinlik sınırlı (depth<=1) kıdemli mimar danışma köprüsü"),
             ("run_sandbox_code", "Geçici izole sandbox dizininde python/swift/zsh kod doğrulama"),
             ("activate_skill", "Belirli bir SKILL.md yeteneğinin tam talimatlarını oturum içine yükler")

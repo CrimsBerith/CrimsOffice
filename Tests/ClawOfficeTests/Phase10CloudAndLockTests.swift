@@ -123,10 +123,11 @@ final class Phase10CloudAndLockTests: XCTestCase {
         let store = ConfigStore(fileURL: configURL, keychain: vault)
         let migrated = store.load()
 
-        XCTAssertEqual(migrated.schemaVersion, 4)
+        XCTAssertGreaterThanOrEqual(migrated.schemaVersion, 4)
+        XCTAssertEqual(migrated.schemaVersion, AppConfig.makeDefault().schemaVersion)
         XCTAssertEqual(migrated.providers.first?.capabilities.supportsExplicitCacheControl, true)
         XCTAssertEqual(migrated.agents.first?.modelSelectionMode, .lockedWithFallback)
-        XCTAssertEqual(migrated.budgetPolicy.maxTaskUSD, 0.50, accuracy: 0.001)
+        XCTAssertEqual(migrated.budgetPolicy.maxTaskUSD, 0.0, accuracy: 0.001)
         XCTAssertEqual(migrated.providers.first?.apiKey, "sk-ant-legacy-secret-123456")
 
         // Verify ConfigStore scrubbed plaintext apiKey from disk config-v4.json after vault migration
@@ -540,5 +541,197 @@ final class Phase10CloudAndLockTests: XCTestCase {
         let reloadedDisk = try dec.decode(AppConfig.self, from: Data(contentsOf: configURL))
         XCTAssertEqual(reloadedDisk.agents[0].messages.count, 30)
         XCTAssertEqual(reloadedDisk.agents[0].messages.last?.toolCalls.count, 16)
+    }
+
+    // 11. `.lockedWithFallback` preserves primary model at index 0 unless cooled/offline (no preemptive hijacking on busy load)
+    func testLockedWithFallbackTriesPrimaryBeforeIdleFallbackEvenWhenBusy() {
+        let evren = APIProviderConfig.presetProvider(for: .evren, apiKey: "evren-valid-key-123")
+        let openRouter = APIProviderConfig.presetProvider(for: .openRouter, apiKey: "sk-or-valid-key-123")
+        let engine = OfficeEngine(
+            persistConfig: false,
+            customWorkspacePath: tmpDir.path,
+            customOpenClawHome: tmpDir.path,
+            customProviders: [evren, openRouter],
+            customAgents: []
+        )
+
+        engine.beginModelInFlight(providerId: evren.id, modelId: "deepseek-v4.1-flash")
+        engine.beginModelInFlight(providerId: evren.id, modelId: "deepseek-v4.1-flash")
+
+        let stickyCandidates = engine.failoverCandidates(
+            primaryProvider: evren,
+            primaryModel: "deepseek-v4.1-flash",
+            agentFallbackModelIds: ["glm-5.3", "qwen/qwen3-coder"],
+            preferIdleOverBusy: false,
+            modelSelectionMode: .lockedWithFallback
+        )
+        XCTAssertEqual(stickyCandidates.first?.model, "deepseek-v4.1-flash")
+        XCTAssertEqual(stickyCandidates.first?.isFallback, false)
+        XCTAssertGreaterThan(stickyCandidates.count, 1)
+
+        // When primary ACTUALLY enters error/429 cooldown, backup takes over cleanly
+        engine.markModelCooldown(providerId: evren.id, modelId: "deepseek-v4.1-flash", seconds: 60, isRateLimit: true)
+        let cooledCandidates = engine.failoverCandidates(
+            primaryProvider: evren,
+            primaryModel: "deepseek-v4.1-flash",
+            agentFallbackModelIds: ["glm-5.3", "qwen/qwen3-coder"],
+            preferIdleOverBusy: false,
+            modelSelectionMode: .lockedWithFallback
+        )
+        XCTAssertNotEqual(cooledCandidates.first?.model, "deepseek-v4.1-flash")
+        XCTAssertEqual(cooledCandidates.first?.isFallback, true)
+    }
+
+    // 12. Multiple Swarms/parallel pipelines launch simultaneously without blocking behind a single isRunningPipeline lock
+    @MainActor
+    func testConcurrentPipelinesRunSimultaneouslyAndCancelCleanly() async {
+        let dummyProv = APIProviderConfig(
+            name: "Stub",
+            kind: .custom,
+            baseURL: "http://127.0.0.1:9/v1",
+            apiKey: "",
+            models: ["stub-m"],
+            defaultModel: "stub-m"
+        )
+        let a1 = OfficeAgent(name: "A1", title: "Mimar", emoji: "🏛️", avatarAsset: "", symbolName: "cpu", accentHex: "#38BDF8", providerId: dummyProv.id, modelId: "stub-m", systemPrompt: "A1", deskPosition: Point2D(x: 0.2, y: 0.2), currentPosition: Point2D(x: 0.2, y: 0.2))
+        let a2 = OfficeAgent(name: "A2", title: "Denetçi", emoji: "🔍", avatarAsset: "", symbolName: "cpu", accentHex: "#10B981", providerId: dummyProv.id, modelId: "stub-m", systemPrompt: "A2", deskPosition: Point2D(x: 0.4, y: 0.2), currentPosition: Point2D(x: 0.4, y: 0.2))
+
+        let engine = OfficeEngine(
+            persistConfig: false,
+            customWorkspacePath: tmpDir.path,
+            customOpenClawHome: tmpDir.path,
+            customProviders: [dummyProv],
+            customAgents: [a1, a2]
+        )
+        engine.autoVerifyBuild = false
+        engine.autoSelfImprove = false
+
+        engine.runOfficePipeline(goal: "İlk paralel görev", participantIds: [a1.id], mode: .parallel)
+        engine.runOfficePipeline(goal: "İkinci paralel görev", participantIds: [a2.id], mode: .parallel)
+
+        XCTAssertTrue(engine.isRunningPipeline)
+        XCTAssertEqual(engine.activePipelineTasks.count, 2)
+
+        engine.cancelPipeline()
+        XCTAssertFalse(engine.isRunningPipeline)
+        XCTAssertTrue(engine.activePipelineTasks.isEmpty)
+    }
+
+    // 13. Concurrent child delegations track independently in activeChildTasks and cancel completely per agent
+    @MainActor
+    func testConcurrentChildTasksTrackWithoutCollisionAndCancelAll() {
+        let engine = OfficeEngine(
+            persistConfig: false,
+            customWorkspacePath: tmpDir.path,
+            customOpenClawHome: tmpDir.path,
+            customProviders: [],
+            customAgents: []
+        )
+        let peerId = UUID()
+        let tok1 = UUID()
+        let tok2 = UUID()
+
+        engine.activeChildTasks[peerId, default: [:]][tok1] = Task { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+        engine.activeChildTasks[peerId, default: [:]][tok2] = Task { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+
+        XCTAssertTrue(engine.hasActiveTask(for: peerId))
+        XCTAssertEqual(engine.activeChildTasks[peerId]?.count, 2)
+
+        engine.cancelIndividualTask(for: peerId)
+        XCTAssertFalse(engine.hasActiveTask(for: peerId))
+        XCTAssertNil(engine.activeChildTasks[peerId])
+    }
+
+    // 14. All 16 cardless forever-free providers expose valid presets, quota profiles, and Cloudflare placeholder guard
+    func testCardlessFreeProvidersPresetsQuotaProfilesAndCloudflareGuard() {
+        XCTAssertEqual(ProviderKind.cardlessFreeKinds.count, 16)
+        for kind in ProviderKind.cardlessFreeKinds {
+            let p = APIProviderConfig.presetProvider(for: kind, apiKey: "test-key-123")
+            XCTAssertFalse(p.models.isEmpty, "\(kind.rawValue) must include starter models")
+            XCTAssertFalse(p.quotaProfileQuotaMissing(kind: kind), "\(kind.rawValue) quota badge missing")
+            if kind == .cloudflare {
+                XCTAssertFalse(p.isConfigured, "Unreplaced {ACCOUNT_ID} must not report configured")
+                let validCF = APIProviderConfig(
+                    name: p.name,
+                    kind: .cloudflare,
+                    baseURL: "https://api.cloudflare.com/client/v4/accounts/abc123account/ai/v1",
+                    apiKey: "cf-key-123",
+                    models: p.models,
+                    defaultModel: p.defaultModel
+                )
+                XCTAssertTrue(validCF.isConfigured)
+            } else {
+                XCTAssertTrue(p.isConfigured, "\(kind.rawValue) should be configured with valid key")
+            }
+        }
+        // Keyless cardless providers work even with empty API key
+        let pollAnon = APIProviderConfig.presetProvider(for: .pollinations)
+        XCTAssertEqual(pollAnon.authStyle, .none)
+        XCTAssertEqual(pollAnon.baseURL, "https://text.pollinations.ai/openai")
+        XCTAssertTrue(pollAnon.isConfigured)
+        let pollKeyed = APIProviderConfig.presetProvider(for: .pollinations, apiKey: "pk_test_123")
+        XCTAssertEqual(pollKeyed.authStyle, .bearer)
+        XCTAssertEqual(pollKeyed.baseURL, "https://gen.pollinations.ai/v1")
+        let ovhAnon = APIProviderConfig.presetProvider(for: .ovhcloud)
+        XCTAssertEqual(ovhAnon.authStyle, .none)
+        XCTAssertTrue(ovhAnon.isConfigured)
+        let zen = APIProviderConfig.presetProvider(for: .opencodeZen, apiKey: "public")
+        XCTAssertEqual(zen.baseURL, "https://opencode.ai/zen/v1")
+        XCTAssertTrue(zen.models.contains("deepseek-v4.1-flash-free"))
+        let routeway = APIProviderConfig.presetProvider(for: .routeway, apiKey: "rw-key")
+        XCTAssertEqual(routeway.baseURL, "https://api.routeway.ai/v1")
+        XCTAssertEqual(BudgetGuardService.shared.rate(for: .pollinations, modelId: "openai-fast").rate.inputPerMillion, 0.0)
+        XCTAssertEqual(BudgetGuardService.shared.rate(for: .opencodeZen, modelId: "deepseek-v4.1-flash-free").rate.inputPerMillion, 0.0)
+        XCTAssertEqual(ProviderKind.zai.quotaProfile.recommendedMaxConcurrency, 1)
+        XCTAssertEqual(ProviderKind.nvidia.quotaProfile.recommendedMaxConcurrency, 12)
+        XCTAssertEqual(ProviderKind.openRouter.quotaProfile.requestsPerDay, 50)
+    }
+
+    // 15. ModelRouter respects scarce daily/minute quota, live headers, Z.ai=1 cap, and Gemini OpenAI vs native URL
+    func testModelRouterConservesScarceDailyQuotaAndRespectsRPM() {
+        let openRouter = APIProviderConfig.presetProvider(for: .openRouter, apiKey: "sk-or-123")
+        let nvidia = APIProviderConfig.presetProvider(for: .nvidia, apiKey: "nvapi-123")
+        let zai = APIProviderConfig.presetProvider(for: .zai, apiKey: "z-123")
+
+        // OpenRouter almost out of 50 RPD + Z.ai busy at its 1-concurrency limit -> NVIDIA NIM wins
+        let now = Date()
+        var orUsage = ProviderQuotaUsage(recentRequestTimestamps: Array(repeating: now.addingTimeInterval(-300), count: 48))
+        orUsage.prune(now: now)
+        let zKey = ModelRouteKey(providerId: zai.id, modelId: "glm-4.7-flash")
+
+        let decision = ModelRouter.selectModelForHire(
+            name: "KodAnalist",
+            title: "Swift Yazılım Geliştirici",
+            systemPrompt: "Kod geliştir",
+            requestedModel: "auto",
+            providers: [openRouter, zai, nvidia],
+            existingAgents: [],
+            providerStatuses: [:],
+            providerCooldowns: [:],
+            modelMetrics: [zKey: ModelRuntimeMetrics(inFlightCount: 1)],
+            providerQuotaUsage: [openRouter.id: orUsage],
+            now: now
+        )
+        XCTAssertEqual(decision.provider.id, nvidia.id)
+        XCTAssertFalse(decision.reason.isEmpty)
+
+        // Gemini OpenAI compat URL vs native URL endpoint resolution
+        let geminiNative = APIProviderConfig.presetProvider(for: .gemini, apiKey: "AIza-123")
+        let geminiCompat = APIProviderConfig(
+            name: "Gemini OpenAI",
+            kind: .gemini,
+            baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+            apiKey: "AIza-123",
+            models: ["gemini-2.5-flash"],
+            defaultModel: "gemini-2.5-flash"
+        )
+        XCTAssertEqual(LLMClient.resolvedEndpointKind(for: geminiNative), .gemini)
+        XCTAssertNotEqual(LLMClient.resolvedEndpointKind(for: geminiCompat), .gemini)
+    }
+}
+
+private extension APIProviderConfig {
+    func quotaProfileQuotaMissing(kind: ProviderKind) -> Bool {
+        kind.quotaProfile.quotaBadge.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

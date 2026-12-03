@@ -111,6 +111,26 @@ extension OfficeEngine {
         agentCostTelemetry[idx].tasksCompleted += 1
         agentCostTelemetry[idx].toolCallsExecuted += toolCallsCount
         agentCostTelemetry[idx].totalLatencyMs += response.latencyMs
+
+        if shouldPersistMemory {
+            let pid = currentProjectId
+            let mem = memoryService
+            let aName = agent.name
+            let pKind = provider.kind.rawValue
+            mem.recordUsageEntry(
+                projectId: pid,
+                agentId: agentId,
+                agentName: aName,
+                providerKind: pKind,
+                modelId: modelId,
+                isFreeTier: isFreeOrLocal,
+                promptTokens: inTok,
+                cachedTokens: cachedTok,
+                completionTokens: outTok,
+                estimatedCostUSD: actualCost,
+                latencyMs: response.latencyMs
+            )
+        }
     }
 
     var totalTokensProcessed: Int {

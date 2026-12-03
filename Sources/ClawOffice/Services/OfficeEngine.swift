@@ -146,6 +146,55 @@ final class ConfigStore {
             cfg.schemaVersion = 4
             didNormalize = true
         }
+        if cfg.schemaVersion < 6 {
+            cfg.schemaVersion = 6
+            didNormalize = true
+        }
+        if cfg.schemaVersion < 7 {
+            for pIdx in cfg.providers.indices {
+                let filtered = cfg.providers[pIdx].models.filter { ModelRouter.isChatCapableModel($0) }
+                if filtered.count != cfg.providers[pIdx].models.count, !filtered.isEmpty {
+                    cfg.providers[pIdx].models = filtered
+                }
+                if !ModelRouter.isChatCapableModel(cfg.providers[pIdx].defaultModel),
+                   let firstChat = cfg.providers[pIdx].models.first {
+                    cfg.providers[pIdx].defaultModel = firstChat
+                }
+                if cfg.providers[pIdx].kind == .kilo {
+                    cfg.providers[pIdx].capabilities.supportsParallelToolCalls = false
+                }
+            }
+            cfg.schemaVersion = 7
+            didNormalize = true
+        }
+        if cfg.schemaVersion < 8 {
+            for pIdx in cfg.providers.indices where cfg.providers[pIdx].kind == .antigravityCLI {
+                if cfg.providers[pIdx].defaultModel == "gemini-4-hydrogen-xhigh" {
+                    cfg.providers[pIdx].defaultModel = "gemini-4-hydrogen-medium"
+                }
+            }
+            for aIdx in cfg.agents.indices {
+                if cfg.agents[aIdx].modelSelectionMode != .locked,
+                   cfg.agents[aIdx].modelId == "gemini-4-hydrogen-xhigh" {
+                    cfg.agents[aIdx].modelId = "gemini-4-hydrogen-medium"
+                }
+            }
+            cfg.schemaVersion = 8
+            didNormalize = true
+        }
+        if cfg.schemaVersion < 9
+            || cfg.budgetPolicy.maxTaskUSD != 0.0
+            || cfg.budgetPolicy.maxDailyUSD != 0.0
+            || cfg.budgetPolicy.maxTokensPerTask != 0
+            || cfg.budgetPolicy.maxTurnsPerTask != 0 {
+            // BudgetGuard removed: clear legacy USD/token/turn circuit-breaker caps while preserving ZDR.
+            cfg.budgetPolicy.maxTaskUSD = 0.0
+            cfg.budgetPolicy.maxDailyUSD = 0.0
+            cfg.budgetPolicy.maxTokensPerTask = 0
+            cfg.budgetPolicy.maxTurnsPerTask = 0
+            if cfg.schemaVersion < 9 { cfg.schemaVersion = 9 }
+            didNormalize = true
+        }
 
         // Merge any missing built-in connector templates (e.g. Hostinger, GitHub, Cloudflare)
         let existingSlugs = Set(cfg.connectors.map { $0.slug.lowercased() })
@@ -154,12 +203,22 @@ final class ConfigStore {
             didNormalize = true
         }
 
+        // Merge any missing built-in role templates (including Game Studio roles)
+        let existingRoleNames = Set(cfg.roleTemplates.map { $0.name.lowercased() })
+        for builtInRole in AgentRoleTemplate.defaultTemplates() where !existingRoleNames.contains(builtInRole.name.lowercased()) {
+            cfg.roleTemplates.append(builtInRole)
+            didNormalize = true
+        }
+
         hydrateAPIKeys(&cfg)
 
         let configuredProv = cfg.providers.first(where: { $0.isEnabled && $0.isConfigured })
         let stalePrefixes = [
             "retrospektif", "öğreniyor", "bağlanıyor", "inceliyor",
-            "akıl yürütüyor", "bekleniyor", "⚡️", "🤝", "🧠"
+            "akıl yürütüyor", "değerlendiriliyor", "sonuç özetleniyor",
+            "bekleniyor", "tamamlandı (", "durduruldu",
+            "runtime hub", "bellek havuzu", "mesh senkronu", "bağlam paylaşımı", "önbellek indeksi", "telemetry tarama",
+            "⚡️", "⚡", "🤝", "🧠", "💬", "🛡️", "🖥️", "🕸️", "📡"
         ]
 
         for i in cfg.agents.indices {
@@ -488,6 +547,8 @@ final class OfficeEngine: ObservableObject {
     @Published var trackedRequests: [TrackedPipelineRequest] = []
     @Published var flyingPackets: [FlyingTaskPacket] = []
     @Published var activeSprintSession: AutonomousSprintSession? = nil
+    @Published var activeProjectId: String = "default"
+    @Published var projects: [AppProject] = []
     @Published var artifacts: [GeneratedArtifact] = []
     @Published var selectedArtifactId: UUID? = nil
     @Published var cognitiveMode: CognitiveReasoningMode = .adaptive
@@ -511,6 +572,8 @@ final class OfficeEngine: ObservableObject {
     var cronTimer: Timer?
     var activeTasks: [UUID: Task<Void, Never>] = [:]
     var activeTaskTokens: [UUID: UUID] = [:]
+    var activeChildTasks: [UUID: [UUID: Task<Void, Never>]] = [:]
+    var activePipelineTasks: [UUID: Task<Void, Never>] = [:]
     var pipelineTask: Task<Void, Never>? = nil
     var pipelineToken: UUID? = nil
     var providerCooldowns: [UUID: Date] = [:]
@@ -523,6 +586,7 @@ final class OfficeEngine: ObservableObject {
     private var graphifyIndexingPaths: Set<String> = []
     private var lastGraphifyIndexedAt: [String: Date] = [:]
     @Published var modelMetrics: [ModelRouteKey: ModelRuntimeMetrics] = [:]
+    @Published var providerQuotaUsage: [UUID: ProviderQuotaUsage] = [:]
     @Published var compactionEventCount: Int = 0
     @Published var isSelfRebuilding: Bool = false
     var deferredCronLogTimes: [UUID: Date] = [:]
@@ -532,7 +596,7 @@ final class OfficeEngine: ObservableObject {
     let persistConfig: Bool
 
     func hasActiveTask(for agentId: UUID) -> Bool {
-        activeTasks[agentId] != nil
+        activeTasks[agentId] != nil || !(activeChildTasks[agentId]?.isEmpty ?? true)
     }
 
     private struct UncheckedTimerBox: @unchecked Sendable {
@@ -552,9 +616,17 @@ final class OfficeEngine: ObservableObject {
             }
         }
         pipelineTask?.cancel()
+        for pt in activePipelineTasks.values {
+            pt.cancel()
+        }
         openClawSessionScanTask?.cancel()
         for t in activeTasks.values {
             t.cancel()
+        }
+        for childMap in activeChildTasks.values {
+            for ct in childMap.values {
+                ct.cancel()
+            }
         }
     }
 
@@ -579,7 +651,9 @@ final class OfficeEngine: ObservableObject {
         let cfg = persistConfig ? ConfigStore.shared.load() : AppConfig.makeDefault()
         self.providers = customProviders ?? cfg.providers
         self.agents = customAgents ?? cfg.agents
-        self.workspacePath = customWorkspacePath ?? cfg.workspacePath
+        let initialWS = customWorkspacePath ?? cfg.workspacePath
+        self.workspacePath = initialWS
+        self.activeProjectId = AppProject.stableId(forRootPath: initialWS)
         self.openClawHomePath = customOpenClawHome ?? cfg.openClawHomePath
         self.cavemanMode = cfg.cavemanMode
         self.enableRTKProxy = cfg.enableRTKProxy
@@ -675,8 +749,13 @@ final class OfficeEngine: ObservableObject {
         }
 
         OpenClawWorkspaceService.ensureOpenClawWorkspaceExists(at: self.openClawHomePath)
+        syncActiveProjectToSQLite(forPath: self.workspacePath)
         refreshWorkspaceAndSkills(enabledIds: Set(cfg.enabledSkillIds))
         ensureProjectPowerStackActive(for: self.workspacePath, scheduleAutoIndex: false, reason: "Başlangıç")
+        if persistConfig && CommandLine.arguments.contains("--fresh") {
+            resetToSingleAgentOffice()
+            startFreshSession(clearSQLiteMessages: true, saveAfter: true)
+        }
         if persistConfig, let warn = ConfigStore.shared.lastLoadWarning {
             log(.warning, source: "Sistem", warn)
         }
@@ -709,10 +788,15 @@ final class OfficeEngine: ObservableObject {
     var configuredProviderCount: Int { providers.filter { $0.isConfigured }.count }
     func provider(for id: UUID) -> APIProviderConfig? { providers.first(where: { $0.id == id }) }
 
+    var currentProjectId: String {
+        let trimmed = activeProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? AppProject.stableId(forRootPath: workspacePath) : trimmed
+    }
+
     func saveConfig() {
         guard persistConfig else { return }
         ConfigStore.shared.save(AppConfig(
-            schemaVersion: 4,
+            schemaVersion: 9,
             providers: providers,
             agents: agents,
             workspacePath: workspacePath,
@@ -745,7 +829,8 @@ final class OfficeEngine: ObservableObject {
             activeSprintSession: activeSprintSession,
             budgetPolicy: budgetPolicy,
             enableZDR: enableZDR,
-            evrenMaxConcurrency: evrenMaxConcurrency
+            evrenMaxConcurrency: evrenMaxConcurrency,
+            activeProjectId: currentProjectId
         ))
     }
 
@@ -819,6 +904,22 @@ final class OfficeEngine: ObservableObject {
 
     // MARK: - Refresh Workspace, Skills, Graphify & CLI Tools
 
+    func syncActiveProjectToSQLite(forPath path: String, explicitPlatform: AppPlatformKind? = nil) {
+        let norm = AppProject.normalizedPath(path)
+        guard !norm.isEmpty else { return }
+        var proj = AppProject.makeFromPath(norm)
+        if let explicitPlatform {
+            proj.platformKind = explicitPlatform
+        }
+        activeProjectId = proj.id
+        if shouldPersistMemory {
+            memoryService.upsertProject(proj)
+            projects = memoryService.fetchProjects(limit: 40)
+        } else if !projects.contains(where: { $0.id == proj.id }) {
+            projects.insert(proj, at: 0)
+        }
+    }
+
     func setWorkspacePath(_ newPath: String) {
         let trimmed = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != workspacePath else { return }
@@ -831,10 +932,59 @@ final class OfficeEngine: ObservableObject {
         for i in agents.indices {
             agents[i].agyConversationId = nil
         }
+        syncActiveProjectToSQLite(forPath: trimmed)
         workspaceRefreshNonce += 1
         refreshWorkspaceAndSkills()
         ensureProjectPowerStackActive(for: trimmed, scheduleAutoIndex: persistConfig, reason: "Proje değişimi")
         saveConfig()
+    }
+
+    func switchProject(_ project: AppProject) {
+        setWorkspacePath(project.rootPath)
+    }
+
+    @discardableResult
+    func createAndSwitchProject(name: String, platform: AppPlatformKind, baseDirectory: String? = nil) -> (Bool, String) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            return (false, "Proje adı boş olamaz.")
+        }
+        let slug = trimmedName.lowercased()
+            .replacingOccurrences(of: "ı", with: "i").replacingOccurrences(of: "İ", with: "i")
+            .replacingOccurrences(of: "ş", with: "s").replacingOccurrences(of: "ğ", with: "g")
+            .replacingOccurrences(of: "ü", with: "u").replacingOccurrences(of: "ö", with: "o").replacingOccurrences(of: "ç", with: "c")
+            .replacingOccurrences(of: #"[^a-z0-9_-]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let safeSlug = slug.isEmpty ? "app-\(Int(Date().timeIntervalSince1970))" : slug
+        let parentPath = baseDirectory?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? baseDirectory!
+            : AppConfig.defaultProjectsRootDirectory()
+        let rootURL = URL(fileURLWithPath: parentPath, isDirectory: true).appendingPathComponent(safeSlug, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            let readmeURL = rootURL.appendingPathComponent("README.md")
+            if !FileManager.default.fileExists(atPath: readmeURL.path) {
+                let readme = "# \(trimmedName)\n\nPlatform: \(platform.displayLabel)\nOluşturuldu: Crims Office App Stüdyo\n"
+                try readme.write(to: readmeURL, atomically: true, encoding: .utf8)
+            }
+            _ = AppProjectScaffold.scaffold(appName: trimmedName, platform: platform, at: rootURL)
+            let gitDir = rootURL.appendingPathComponent(".git")
+            if !FileManager.default.fileExists(atPath: gitDir.path) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                proc.arguments = ["init", "-q"]
+                proc.currentDirectoryURL = rootURL
+                try? proc.run()
+                proc.waitUntilExit()
+            }
+        } catch {
+            return (false, "Proje klasörü oluşturulamadı: \(error.localizedDescription)")
+        }
+        syncActiveProjectToSQLite(forPath: rootURL.path, explicitPlatform: platform)
+        setWorkspacePath(rootURL.path)
+        syncActiveProjectToSQLite(forPath: rootURL.path, explicitPlatform: platform)
+        log(.success, source: "App Stüdyo", "Yeni proje başlatıldı: \(trimmedName) [\(platform.displayLabel)] → \(rootURL.path)")
+        return (true, rootURL.path)
     }
 
     /// Her projede Graphify AI, Caveman ve RTK AI katmanlarının aktif olmasını ve bilgi grafının otomatik oluşmasını sağlar.
@@ -967,6 +1117,9 @@ final class OfficeEngine: ObservableObject {
                 for await (id, st) in group {
                     if Task.isCancelled { break }
                     self?.providerStatuses[id] = st
+                    if !st.isOnline && (st.statusMessage.contains("needsAuth") || st.statusMessage.contains("401")) {
+                        self?.markProviderCooldown(id, seconds: 300)
+                    }
                 }
             }
         }
@@ -1024,12 +1177,18 @@ final class OfficeEngine: ObservableObject {
             targetKind = .evren
         } else if key.hasPrefix("sk-or-") {
             targetKind = .openRouter
+        } else if key.hasPrefix("sk_") || key.hasPrefix("pk_") {
+            targetKind = .pollinations
         } else if key.hasPrefix("sk-proj-") || key.hasPrefix("sk-") {
             targetKind = .openai
         } else if key.hasPrefix("gsk_") {
             targetKind = .groq
         } else if key.hasPrefix("nvapi-") {
             targetKind = .nvidia
+        } else if key.hasPrefix("hf_") {
+            targetKind = .huggingface
+        } else if key.hasPrefix("csk-") {
+            targetKind = .cerebras
         } else {
             targetKind = .kilo
         }
@@ -1038,6 +1197,10 @@ final class OfficeEngine: ObservableObject {
         if let idx = providers.firstIndex(where: { $0.kind == targetKind }) {
             providers[idx].apiKey = key
             providers[idx].isEnabled = true
+            if targetKind == .pollinations {
+                providers[idx].baseURL = "https://gen.pollinations.ai/v1"
+                providers[idx].authStyle = .bearer
+            }
             providers[idx].capabilities = ProviderCapabilities.defaults(for: targetKind, baseURL: providers[idx].normalizedBaseURL)
             targetId = providers[idx].id
         } else {
@@ -1359,6 +1522,16 @@ final class OfficeEngine: ObservableObject {
         saveConfig()
     }
 
+    func addPresetProvider(kind: ProviderKind) -> APIProviderConfig {
+        if let existing = providers.first(where: { $0.kind == kind }) {
+            return existing
+        }
+        let prov = APIProviderConfig.presetProvider(for: kind)
+        providers.append(prov)
+        saveConfig()
+        return prov
+    }
+
     func deleteProvider(id: UUID) {
         guard providers.count > 1 else { return }
         providers.removeAll { $0.id == id }
@@ -1560,13 +1733,16 @@ final class OfficeEngine: ObservableObject {
             providerStatuses: providerStatuses,
             providerCooldowns: providerCooldowns,
             modelMetrics: modelMetrics,
-            evalCalibrations: evalCalibrationsMap()
+            evalCalibrations: evalCalibrationsMap(),
+            providerQuotaUsage: providerQuotaUsage,
+            preferZDR: enableZDR
         )
     }
 
     private func suggestionTopologySignature(excludeAgentId: UUID?) -> Int {
         var h = Hasher()
         h.combine(excludeAgentId)
+        h.combine(enableZDR)
         h.combine(providers.count)
         for p in providers where p.isEnabled && p.isConfigured {
             h.combine(p.id)
@@ -1591,6 +1767,13 @@ final class OfficeEngine: ObservableObject {
         }
         h.combine(totalInFlight)
         h.combine(totalErrors)
+        for (pid, q) in providerQuotaUsage {
+            h.combine(pid)
+            h.combine(q.recentRequestTimestamps.count)
+            h.combine(q.rateLimitHits)
+            h.combine(q.serverRemainingRequestsMinute)
+            h.combine(q.serverRemainingRequestsDay)
+        }
         return h.finalize()
     }
 
@@ -1619,6 +1802,8 @@ final class OfficeEngine: ObservableObject {
             modelMetrics: modelMetrics,
             limit: limit,
             evalCalibrations: evalCalibrationsMap(),
+            providerQuotaUsage: providerQuotaUsage,
+            preferZDR: enableZDR,
             now: now
         )
         if modelSuggestionCache.count > 48 {
@@ -1840,6 +2025,11 @@ final class OfficeEngine: ObservableObject {
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
         activeTaskTokens.removeValue(forKey: id)
+        if let children = activeChildTasks.removeValue(forKey: id) {
+            for ct in children.values {
+                ct.cancel()
+            }
+        }
         clearWalkState(for: id)
         if let i = agents.firstIndex(where: { $0.id == id }) {
             agents[i].status = .idle
@@ -1850,7 +2040,7 @@ final class OfficeEngine: ObservableObject {
     }
 
     func cancelTask(for id: UUID) {
-        let hadIndividual = activeTasks[id] != nil
+        let hadIndividual = hasActiveTask(for: id)
         cancelIndividualTask(for: id)
         if isRunningPipeline, !hadIndividual {
             cancelPipeline()
@@ -1890,6 +2080,9 @@ final class OfficeEngine: ObservableObject {
             }
         }
         if errors.isEmpty {
+            if shouldPersistMemory {
+                memoryService.markCheckpointRolledBack(editGroupId: groupId.uuidString)
+            }
             return (true, "Turdaki \(reverted) dosya değişikliği topluca geri alındı.")
         }
         return (reverted > 0, "\(reverted)/\(targetIds.count) dosya geri alındı; hatalar: \(errors.joined(separator: "; "))")
@@ -1970,10 +2163,12 @@ final class OfficeEngine: ObservableObject {
         let effectiveProvider = providerOverride ?? provider(for: agent.providerId)
         let cleanWS = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let isLightweightTurn = CognitiveOrchestrator.isLightweightConversationalPrompt(userPrompt)
+        let isTeamControl = CognitiveOrchestrator.isTeamOrOfficeControlPrompt(userPrompt)
+        let skipHeavyCodeContext = isLightweightTurn || isTeamControl
 
         // BLOK 1 (Statik — Byte-birebir sabit ön ek, prompt önbelleği için saatler boyu değişmez)
         var staticBlocks: [String] = [agent.systemPrompt]
-        if cavemanMode != .off {
+        if cavemanMode != .off && !isTeamControl {
             staticBlocks.append(cavemanMode.systemDirective)
         }
         if enableLocalTools {
@@ -1984,17 +2179,20 @@ final class OfficeEngine: ObservableObject {
                 agentNames: [],
                 usesNativeAntigravityTools: usesNativeAgy,
                 connectorSummary: "",
-                usesNativeJSONTools: usesNativeJSON
+                usesNativeJSONTools: usesNativeJSON,
+                teamControlOnly: isTeamControl
             ))
         }
         var staticPowerRules: [String] = []
-        if cavemanMode != .off { staticPowerRules.append("Caveman: \(cavemanMode.rawValue)") }
-        if enableRTKProxy { staticPowerRules.append("RTK AI: Aktif (git/swift/npm/pytest/ls/rg/go otomatik filtrelenir)") }
-        if injectGraphifyReport { staticPowerRules.append("Graphify AI: Kod grafı destekli arama öncelikli") }
+        if cavemanMode != .off && !isTeamControl { staticPowerRules.append("Caveman: \(cavemanMode.rawValue)") }
+        if !skipHeavyCodeContext {
+            if enableRTKProxy { staticPowerRules.append("RTK AI: Aktif (git/swift/npm/pytest/ls/rg/go otomatik filtrelenir)") }
+            if injectGraphifyReport { staticPowerRules.append("Graphify AI: Kod grafı destekli arama öncelikli") }
+        }
         if !staticPowerRules.isEmpty {
             staticBlocks.append("[PROJE POWER STACK AKTİF]\n- " + staticPowerRules.joined(separator: "\n- ") + "\n- Önce `graphify_query` / `GRAPH_REPORT.md` ile grafı sorgula, shell/test komutlarını RTK ile kısa tut.")
         }
-        if !isLightweightTurn, injectGraphifyReport, let g = graphSnapshot, !g.reportMarkdown.isEmpty {
+        if !skipHeavyCodeContext, injectGraphifyReport, let g = graphSnapshot, !g.reportMarkdown.isEmpty {
             staticBlocks.append("[GRAPHIFY BİLGİ GRAFI ÖZETİ]\n" + String(g.reportMarkdown.prefix(3500)))
         }
 
@@ -2005,11 +2203,11 @@ final class OfficeEngine: ObservableObject {
                 "- Dizin: \(cleanWS)",
                 "- Yetkiler: Dosya Yazma \(allowFileWrites ? "AÇIK" : "KAPALI (salt-okunur)") · Otomatik Build Gate \(autoVerifyBuild ? "AÇIK" : "KAPALI")"
             ]
-            if let buildCmd = PowerShellTools.detectBuildCommand(workspacePath: cleanWS, customOverride: customBuildCommand) {
+            if !skipHeavyCodeContext, let buildCmd = PowerShellTools.detectBuildCommand(workspacePath: cleanWS, customOverride: customBuildCommand) {
                 let testCmd = PowerShellTools.detectTestCommand(workspacePath: cleanWS, customOverride: "")
                 wsLines.append("- Algılanan Derleme/Test: `\(buildCmd)`" + (testCmd.map { " · test: `\($0)`" } ?? ""))
             }
-            if let git = gitBranchSummary {
+            if !skipHeavyCodeContext, let git = gitBranchSummary {
                 wsLines.append("- Git Dalı: \(git.branch)")
             }
             sessionBlocks.append("[AKTİF PROJE ÇALIŞMA ALANI]\n" + wsLines.joined(separator: "\n"))
@@ -2018,14 +2216,14 @@ final class OfficeEngine: ObservableObject {
             sessionBlocks.append(planStatusBoardSummary())
         }
         let blackboardSummary = blackboard.snapshotSummary()
-        if !blackboardSummary.isEmpty {
+        if !blackboardSummary.isEmpty && !isLightweightTurn {
             sessionBlocks.append("[ORTAK BLACKBOARD BELLEĞİ]\n" + blackboardSummary)
         }
-        if injectAgentsMD && !discoveredAgentsMD.isEmpty {
+        if !skipHeavyCodeContext, injectAgentsMD && !discoveredAgentsMD.isEmpty {
             let merged = discoveredAgentsMD.map { "### \($0.relativePath)\n\($0.content)" }.joined(separator: "\n\n")
             sessionBlocks.append("[PROJE AGENTS.MD KURALLARI]\n" + String(merged.prefix(3200)))
         }
-        if injectOpenClawMemory && includePersonalMemory {
+        if !skipHeavyCodeContext, injectOpenClawMemory && includePersonalMemory {
             let combined = OpenClawWorkspaceService.assembleMemoryContext(openClawHome: openClawHomePath)
             if !combined.isEmpty {
                 sessionBlocks.append("[OPENCLAW WORKSPACE BELLEĞİ & ÖĞRENİLEN DERSLER]\n" + combined)
@@ -2034,39 +2232,52 @@ final class OfficeEngine: ObservableObject {
 
         // BLOK 3 (Dinamik Uçucu — görev başına değişen bağlam, RAG, skill ve canlı dosya ağacı)
         var dynamicBlocks: [String] = []
-        if !cleanWS.isEmpty {
+        if !cleanWS.isEmpty && !isLightweightTurn {
             var runtimeNotes: [String] = []
-            if let git = gitBranchSummary, git.dirtyCount > 0 {
-                runtimeNotes.append("- Değişiklik Durumu: \(git.dirtyCount) kirli dosya")
-            }
-            if let items = try? FileManager.default.contentsOfDirectory(atPath: cleanWS) {
-                let visible = items.filter { !$0.hasPrefix(".") }.sorted().prefix(28).map { name -> String in
-                    var subDir: ObjCBool = false
-                    let full = URL(fileURLWithPath: cleanWS).appendingPathComponent(name).path
-                    _ = FileManager.default.fileExists(atPath: full, isDirectory: &subDir)
-                    return subDir.boolValue ? "\(name)/" : name
+            if !isTeamControl {
+                if let git = gitBranchSummary, git.dirtyCount > 0 {
+                    runtimeNotes.append("- Değişiklik Durumu: \(git.dirtyCount) kirli dosya")
                 }
-                if !visible.isEmpty {
-                    runtimeNotes.append("- Kök İçerik: \(visible.joined(separator: ", "))")
+                if let items = try? FileManager.default.contentsOfDirectory(atPath: cleanWS) {
+                    let visible = items.filter { !$0.hasPrefix(".") }.sorted().prefix(28).map { name -> String in
+                        var subDir: ObjCBool = false
+                        let full = URL(fileURLWithPath: cleanWS).appendingPathComponent(name).path
+                        _ = FileManager.default.fileExists(atPath: full, isDirectory: &subDir)
+                        return subDir.boolValue ? "\(name)/" : name
+                    }
+                    if !visible.isEmpty {
+                        runtimeNotes.append("- Kök İçerik: \(visible.joined(separator: ", "))")
+                    }
                 }
             }
-            let peerNames = agents.filter { $0.id != agent.id }.map(\.name)
-            if !peerNames.isEmpty {
-                runtimeNotes.append("- Aktif Ekip Üyeleri: \(peerNames.joined(separator: ", "))")
+            let peers = agents.filter { $0.id != agent.id }.map { peer -> String in
+                let spec = RoleSpecialty.classify(name: peer.name, title: peer.title, prompt: peer.systemPrompt, hint: peer.modelId)
+                return "\(peer.name) [\(peer.title) · \(spec.rawValue)]"
             }
-            let connSummary = connectors
-                .filter { $0.isEnabled }
-                .map { "\($0.slug)(\($0.transport.rawValue), \($0.hasCredentialOrNoAuth ? "hazır" : "token bekliyor"))" }
-                .joined(separator: ", ")
-            if !connSummary.isEmpty {
-                runtimeNotes.append("- Kayıtlı Connectorlar: \(connSummary)")
+            if !peers.isEmpty {
+                runtimeNotes.append("- Mevcut Ekip (\(peers.count) uzman): \(peers.joined(separator: "; "))")
+            } else {
+                runtimeNotes.append("- Mevcut Ekip: Ofiste şu an yalnızca sen (\(agent.name)) varsın. Ekip/ajan/swarm/paralel çalışma istendiğinde veya birden fazla uzmanlık gerektiğinde vakit kaybetmeden `hire_agent` ile uzman işe al, ardından `assign_task`/`delegate` veya `run_swarm` çalıştır.")
+            }
+            let lowerPrompt = userPrompt.lowercased()
+            if lowerPrompt.contains("geliştir") || lowerPrompt.contains("iyileştir") || lowerPrompt.contains("özellik") || lowerPrompt.contains("improve") || lowerPrompt.contains("enhance") {
+                runtimeNotes.append("- [KORUMA KURALI] Kullanıcı mevcut uygulamayı geliştirmeni istedi: ASLA mevcut dosyaları, `Sources/` klasörünü veya `Package.swift` dosyasını silme, `rm -rf` veya `git reset --hard` çalıştırma ya da büyük kaynak dosyaları baştan boşaltma; önce mevcut dosyayı oku ve hedefli `patch_file` / artımlı ekleme uygula.")
+            }
+            if !isTeamControl {
+                let connSummary = connectors
+                    .filter { $0.isEnabled }
+                    .map { "\($0.slug)(\($0.transport.rawValue), \($0.hasCredentialOrNoAuth ? "hazır" : "token bekliyor"))" }
+                    .joined(separator: ", ")
+                if !connSummary.isEmpty {
+                    runtimeNotes.append("- Kayıtlı Connectorlar: \(connSummary)")
+                }
             }
             if !runtimeNotes.isEmpty {
                 dynamicBlocks.append("[CANLI ÇALIŞMA BAĞLAMI]\n" + runtimeNotes.joined(separator: "\n"))
             }
         }
 
-        if !isLightweightTurn {
+        if !skipHeavyCodeContext {
             let specialty = RoleSpecialty.classify(name: agent.name, title: agent.title, prompt: agent.systemPrompt, hint: agent.modelId)
             dynamicBlocks.append(CognitiveOrchestrator.cognitiveScaffold(
                 agentName: agent.name,
@@ -2078,10 +2289,19 @@ final class OfficeEngine: ObservableObject {
 
             let trimmedPromptForMemory = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedPromptForMemory.isEmpty {
+                let preventiveBlock = memoryService.formatPreventiveLessonsBlock(
+                    query: trimmedPromptForMemory,
+                    projectId: currentProjectId,
+                    maxChars: 1100
+                )
+                if !preventiveBlock.isEmpty {
+                    dynamicBlocks.append("[TEKRARLANMAYACAK DERSLER & ZORLANMA ÖNLEME (SQLite Gelişim)]\n" + preventiveBlock)
+                }
                 let hybridCtx = hybridMemoryOverride ?? memoryService.assembleHybridPromptContext(
                     query: trimmedPromptForMemory,
                     agentId: includePersonalMemory ? agent.id : UUID(uuidString: "00000000-0000-0000-0000-000000000000") ?? agent.id,
                     workspacePath: cleanWS.isEmpty ? nil : cleanWS,
+                    projectId: currentProjectId,
                     maxChars: 1500
                 )
                 if !hybridCtx.isEmpty {
@@ -2091,7 +2311,7 @@ final class OfficeEngine: ObservableObject {
         }
 
         let activeSkills = skills.filter { $0.isEnabled }
-        if !activeSkills.isEmpty {
+        if !activeSkills.isEmpty && !isLightweightTurn {
             let lowerPrompt = userPrompt.lowercased()
             let tokenDelimiters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/_-")).inverted
             let promptTokens = Set(
@@ -2126,13 +2346,15 @@ final class OfficeEngine: ObservableObject {
                     remainingBudget -= clipped.count
                 }
             }
-            let cappedIndex = indexCandidates
-                .sorted { $0.priority < $1.priority }
-                .prefix(24)
-                .map(\.line)
-            dynamicBlocks.append("[AKTİF YETENEKLER (PROGRESSIVE DISCLOSURE)]\n" + cappedIndex.joined(separator: "\n"))
-            if !loadedBodies.isEmpty {
-                dynamicBlocks.append("[YÜKLENEN SKILL TALİMATLARI]\n" + loadedBodies.joined(separator: "\n\n"))
+            if !isTeamControl || !loadedBodies.isEmpty {
+                let cappedIndex = indexCandidates
+                    .sorted { $0.priority < $1.priority }
+                    .prefix(12)
+                    .map(\.line)
+                dynamicBlocks.append("[AKTİF YETENEKLER (PROGRESSIVE DISCLOSURE)]\n" + cappedIndex.joined(separator: "\n"))
+                if !loadedBodies.isEmpty {
+                    dynamicBlocks.append("[YÜKLENEN SKILL TALİMATLARI]\n" + loadedBodies.joined(separator: "\n\n"))
+                }
             }
         }
 
@@ -2265,6 +2487,8 @@ final class OfficeEngine: ObservableObject {
         planTasks: [OfficePlanTask],
         hiredInTurn: Int,
         delegatedInTurn: Int,
+        swarmInTurn: Int = 0,
+        executedToolNames: [String] = [],
         autoContinueCount: Int,
         maxAutoContinues: Int,
         handoffDepth: Int
@@ -2289,6 +2513,32 @@ final class OfficeEngine: ObservableObject {
             """
         }
 
+        let promptAsksHiring = lowerPrompt.contains("işe al")
+            || lowerPrompt.contains("ekip kur")
+            || lowerPrompt.contains("takım kur")
+            || lowerPrompt.contains("ajanlar")
+            || lowerPrompt.contains("uzman al")
+            || lowerPrompt.contains("hire")
+        if promptAsksHiring && hiredInTurn == 0 {
+            return """
+            [OTONOM EKİP KURMA TELAFİSİ (\(autoContinueCount + 1)/\(maxAutoContinues))]:
+            Kullanıcı yeni ajan/ekip işe almanı istedi ancak henüz hiçbir `hire_agent` aracı çalıştırmadın (açıklama metni yazıp durdun).
+            Tekrar cümle kurmadan DOĞRUDAN gereken uzmanlar için `hire_agent` çağrılarını hemen gönder (örn. `<tool name="hire_agent">Kodcu|||Kıdemli Geliştirici|||⚡️|||auto|||Swift/Kod uzmanı.|||0.25</tool>` veya native `hire_agent` JSON aracı).
+            """
+        }
+
+        let promptAsksSwarm = lowerPrompt.contains("swarm")
+            || lowerPrompt.contains("ortak çalış")
+            || lowerPrompt.contains("beraber çalış")
+            || lowerPrompt.contains("çoklu ajan")
+        if promptAsksSwarm && swarmInTurn == 0 && !executedToolNames.contains("run_swarm") {
+            return """
+            [OTONOM SWARM YÜRÜTME TELAFİSİ (\(autoContinueCount + 1)/\(maxAutoContinues))]:
+            Kullanıcı çoklu ajan / Swarm çalışması istedi ancak henüz `run_swarm` çağrılmadı.
+            Gerekli uzmanları işe aldıysan HEMEN `run_swarm` (`swarm_type`: `Auto` veya `HierarchicalSwarm`, `task`: hedef) aracını çağır!
+            """
+        }
+
         let promptExpectsExecutionAfterHire = lowerPrompt.contains("geliştir")
             || lowerPrompt.contains("çöz")
             || lowerPrompt.contains("düzelt")
@@ -2298,17 +2548,23 @@ final class OfficeEngine: ObservableObject {
             || lowerPrompt.contains("devret")
             || lowerPrompt.contains("build")
             || lowerPrompt.contains("test")
-        if hiredInTurn > 0 && delegatedInTurn == 0 && promptExpectsExecutionAfterHire && !lowerPrompt.contains("hire_agent") {
+            || lowerPrompt.contains("ortak")
+        if hiredInTurn > 0 && delegatedInTurn == 0 && swarmInTurn == 0 && promptExpectsExecutionAfterHire && !lowerPrompt.contains("hire_agent") {
             return """
             [OTONOM SÜREKLİLİK KONTROLÜ (\(autoContinueCount + 1)/\(maxAutoContinues))]:
             Bu turda yeni ekip arkadaşı işe aldın ancak henüz hiçbirine görev atamadın!
-            Durmadan devam et: işe aldığın ajana `<tool name="assign_task">` veya `<tool name="delegate">` ile somut görev ver ya da `<tool name="shell">` ile terminalden doğrula.
+            Durmadan devam et: işe aldığın ajana `assign_task`, `delegate` veya ekipçe `run_swarm` ile somut iş başlat.
             """
         }
 
         let looksLikeIncompleteAction = !lower.contains("### ✅")
             && !trimmed.isEmpty
-            && (lower.contains("sonraki adım")
+            && (trimmed.hasSuffix(":")
+                || lower.contains("ekip kuruluyor")
+                || lower.contains("işe alınıyor")
+                || lower.contains("başlatılıyor")
+                || lower.contains("görevlendiriliyor")
+                || lower.contains("sonraki adım")
                 || lower.contains("devam ed")
                 || lower.contains("yapacağım")
                 || lower.contains("inceleyeceğim")
@@ -2318,8 +2574,8 @@ final class OfficeEngine: ObservableObject {
         if looksLikeIncompleteAction {
             return """
             [OTONOM SÜREKLİLİK KONTROLÜ (\(autoContinueCount + 1)/\(maxAutoContinues))]:
-            Yanıtında sıradaki adımı belirttin fakat ilgili `<tool>` çağrısını henüz göndermedin.
-            Yarıda durma! Bir sonraki aksiyonu şimdi `<tool name="...">parametre</tool>` ile gerçekten yürüt (terminal için `<tool name="shell">...</tool>`, ekip için `hire_agent` / `assign_task` / `delegate`); ancak tüm iş bittiğinde `### ✅ Sonuç & Doğrulama` ile nihai raporu ver.
+            Yanıtında aksiyon başlatacağını belirttin fakat ilgili araç çağrısını henüz göndermedin.
+            Yarıda durma! Sıradaki aksiyonu hemen `hire_agent` / `run_swarm` / `assign_task` / `delegate` / `shell` aracıyla gerçekten yürüt; tüm iş bittiğinde `### ✅ Sonuç & Doğrulama` ile nihai raporu ver.
             """
         }
         return nil
@@ -2358,11 +2614,40 @@ final class OfficeEngine: ObservableObject {
     }
 
     func beginModelInFlight(providerId: UUID, modelId: String) {
+        let now = Date()
         let key = ModelRouteKey(providerId: providerId, modelId: modelId)
         var m = modelMetrics[key, default: ModelRuntimeMetrics()]
         m.inFlightCount += 1
-        m.lastUsedAt = Date()
+        m.lastUsedAt = now
         modelMetrics[key] = m
+
+        var usage = providerQuotaUsage[providerId, default: ProviderQuotaUsage()]
+        usage.prune(now: now)
+        usage.recentRequestTimestamps.append(now)
+        if usage.recentRequestTimestamps.count > 2000 {
+            usage.recentRequestTimestamps.removeFirst(usage.recentRequestTimestamps.count - 2000)
+        }
+        providerQuotaUsage[providerId] = usage
+    }
+
+    func recordProviderRateLimitSnapshot(providerId: UUID, snapshot: ProviderRateLimitSnapshot?) {
+        guard let snapshot else { return }
+        let now = Date()
+        var usage = providerQuotaUsage[providerId, default: ProviderQuotaUsage()]
+        usage.prune(now: now)
+        if let minLeft = snapshot.remainingRequestsMinute {
+            usage.serverRemainingRequestsMinute = max(0, minLeft)
+        }
+        if let dayLeft = snapshot.remainingRequestsDay {
+            usage.serverRemainingRequestsDay = max(0, dayLeft)
+        }
+        usage.serverUpdatedAt = now
+        providerQuotaUsage[providerId] = usage
+        if let dayLeft = snapshot.remainingRequestsDay,
+           let idx = providers.firstIndex(where: { $0.id == providerId }) {
+            let minPart = snapshot.remainingRequestsMinute.map { "\($0)/dk · " } ?? ""
+            providers[idx].lastQuotaSummary = "Kalan: \(minPart)\(dayLeft)/gün"
+        }
     }
 
     func endModelInFlight(providerId: UUID, modelId: String) {
@@ -2448,6 +2733,16 @@ final class OfficeEngine: ObservableObject {
             modelCooldownSecs = min(150, Double(max(1, prevErrs + 1)) * 30.0)
         }
         markModelCooldown(providerId: provider.id, modelId: modelId, seconds: modelCooldownSecs, isRateLimit: isRateLimit)
+        if isRateLimit {
+            let now = Date()
+            var usage = providerQuotaUsage[provider.id, default: ProviderQuotaUsage()]
+            usage.prune(now: now)
+            usage.rateLimitHits += 1
+            usage.lastRateLimitAt = now
+            usage.serverRemainingRequestsMinute = 0
+            usage.serverUpdatedAt = now
+            providerQuotaUsage[provider.id] = usage
+        }
         memoryService.recordCalibrationObservation(
             providerKind: provider.kind.rawValue,
             modelId: modelId,
@@ -2522,7 +2817,8 @@ final class OfficeEngine: ObservableObject {
                         createdAt: msg.timestamp,
                         toolCalls: msg.toolCalls,
                         knownSecrets: secrets,
-                        isCompacted: true
+                        isCompacted: true,
+                        projectId: currentProjectId
                     )
                 }
             }
@@ -2619,6 +2915,10 @@ final class OfficeEngine: ObservableObject {
     }
 
     func cancelPipeline() {
+        for pt in activePipelineTasks.values {
+            pt.cancel()
+        }
+        activePipelineTasks.removeAll()
         isRunningPipeline = false
         pipelineToken = nil
         pipelineTask?.cancel()
@@ -2681,7 +2981,7 @@ final class OfficeEngine: ObservableObject {
         primaryProvider prov: APIProviderConfig,
         primaryModel model: String,
         agentFallbackModelIds: [String],
-        preferIdleOverBusy: Bool = true,
+        preferIdleOverBusy: Bool = false,
         modelSelectionMode: ModelSelectionMode = .lockedWithFallback
     ) -> [(provider: APIProviderConfig, model: String, isFallback: Bool)] {
         if modelSelectionMode == .locked {
@@ -2760,8 +3060,23 @@ final class OfficeEngine: ObservableObject {
             modelMetrics[ModelRouteKey(providerId: c.provider.id, modelId: c.model)]?.inFlightCount ?? 0
         }
         func isProvSaturated(_ c: (provider: APIProviderConfig, model: String, isFallback: Bool)) -> Bool {
-            guard c.provider.kind == .evren else { return false }
-            return providerInFlightCount(c.provider.id) >= min(3, evrenMaxConcurrency)
+            let cap = c.provider.kind == .evren
+                ? min(3, evrenMaxConcurrency)
+                : c.provider.kind.quotaProfile.recommendedMaxConcurrency
+            if providerInFlightCount(c.provider.id) >= cap {
+                return true
+            }
+            if let usage = providerQuotaUsage[c.provider.id] {
+                if let rpm = c.provider.kind.quotaProfile.requestsPerMinute,
+                   usage.requestsLastMinute(now: now) >= rpm {
+                    return true
+                }
+                if let rpd = c.provider.kind.quotaProfile.requestsPerDay,
+                   usage.requestsToday(now: now) >= rpd {
+                    return true
+                }
+            }
+            return false
         }
 
         let healthy = candidates.filter { !isCandCooled($0) }
@@ -2858,7 +3173,10 @@ final class OfficeEngine: ObservableObject {
                     existingAgents: workingRoster.enumerated().filter { $0.offset != idx }.map(\.element),
                     providerStatuses: providerStatuses,
                     providerCooldowns: providerCooldowns,
-                    modelMetrics: modelMetrics
+                    modelMetrics: modelMetrics,
+                    evalCalibrations: evalCalibrationsMap(),
+                    providerQuotaUsage: providerQuotaUsage,
+                    preferZDR: enableZDR
                 )
                 : nil
 
@@ -2898,7 +3216,13 @@ final class OfficeEngine: ObservableObject {
         temperature: Double
     ) async throws -> LLMFinalResponse {
         let primaryModel = lead.modelId.isEmpty ? prov.defaultModel : lead.modelId
-        let candidates = failoverCandidates(primaryProvider: prov, primaryModel: primaryModel, agentFallbackModelIds: lead.fallbackModelIds)
+        let candidates = failoverCandidates(
+            primaryProvider: prov,
+            primaryModel: primaryModel,
+            agentFallbackModelIds: lead.fallbackModelIds,
+            preferIdleOverBusy: lead.modelSelectionMode == .auto,
+            modelSelectionMode: lead.modelSelectionMode
+        )
         var lastError: Error = LLMClientError.emptyResponse
         for (idx, c) in candidates.enumerated() {
             try Task.checkCancellation()
@@ -2950,8 +3274,23 @@ final class OfficeEngine: ObservableObject {
             )
             let lesson = res.content.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             OpenClawWorkspaceService.appendLearnedLesson(lesson, source: "Sprint Öz-Gelişim", openClawHome: openClawHomePath)
+            if shouldPersistMemory && !lesson.isEmpty {
+                memoryService.recordLearningEpisode(
+                    projectId: currentProjectId,
+                    category: .retrospective,
+                    agentRole: lead.title,
+                    triggerPattern: String(topic.prefix(200)),
+                    failureContext: String(digest.prefix(450)),
+                    rootCause: "Sprint sonrası öz-gelişim çıkarımı",
+                    avoidanceRule: String(lesson.prefix(480)),
+                    verifiedFix: String(lesson.prefix(480)),
+                    severity: 2,
+                    resolved: true,
+                    knownSecrets: knownSecretsForRedaction()
+                )
+            }
             recordDialogue(from: lead, toName: "MEMORY.md", content: "🧠 Öğrenildi: \(lesson)", kind: .retrospective)
-            log(.evolve, source: "Öz-Gelişim", "MEMORY.md güncellendi: \(lesson.prefix(120))")
+            log(.evolve, source: "Öz-Gelişim", "MEMORY.md & SQLite Gelişim güncellendi: \(lesson.prefix(120))")
             saveConfig()
         } catch {
             log(.warning, source: "Öz-Gelişim", "Öğrenilen ders işlenemedi: \(error.localizedDescription)")
@@ -2969,13 +3308,16 @@ final class OfficeEngine: ObservableObject {
         isRunningPipeline = true
         pipelineStatusText = "Ekip retrospektifi & öz-gelişim oturumu başlıyor..."
 
-        pipelineTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
+                self.activePipelineTasks.removeValue(forKey: pToken)
                 if self.pipelineToken == pToken {
-                    self.isRunningPipeline = false
                     self.pipelineTask = nil
                     self.pipelineToken = nil
+                }
+                self.isRunningPipeline = !self.activePipelineTasks.isEmpty
+                if !self.isRunningPipeline {
                     self.recallAllAgentsToDesks()
                 }
             }
@@ -3031,7 +3373,23 @@ final class OfficeEngine: ObservableObject {
                     source: "Ekip Retrospektifi",
                     openClawHome: self.openClawHomePath
                 )
-                self.recordDialogue(from: lead, toName: "Tüm Ekip", content: "🧠 Retrospektif tamamlandı ve MEMORY.md'ye kaydedildi.", kind: .retrospective)
+                if self.shouldPersistMemory {
+                    let storedRule = cleanLessonText.isEmpty ? text : cleanLessonText
+                    self.memoryService.recordLearningEpisode(
+                        projectId: self.currentProjectId,
+                        category: .retrospective,
+                        agentRole: lead.title,
+                        triggerPattern: recentErrors.isEmpty ? "Ekip Retrospektifi" : String(recentErrors.prefix(200)),
+                        failureContext: String(recentErrors.prefix(500)),
+                        rootCause: "Ekip retrospektifi kök neden analizi",
+                        avoidanceRule: String(storedRule.replacingOccurrences(of: "\n", with: " ").prefix(480)),
+                        verifiedFix: String(storedRule.prefix(600)),
+                        severity: recentErrors.isEmpty ? 1 : 2,
+                        resolved: true,
+                        knownSecrets: self.knownSecretsForRedaction()
+                    )
+                }
+                self.recordDialogue(from: lead, toName: "Tüm Ekip", content: "🧠 Retrospektif tamamlandı ve MEMORY.md + SQLite Gelişim veritabanına kaydedildi.", kind: .retrospective)
                 self.lastPipelineOutputs.insert((lead.name, "Ekip Retrospektifi (Öz-Gelişim)", res.resolvedModel, text), at: 0)
 
                 // Parse optional <new_skill ...>...</new_skill>
@@ -3067,6 +3425,8 @@ final class OfficeEngine: ObservableObject {
                 self.pipelineStatusText = "Retrospektif başarısız: \(error.localizedDescription)"
             }
         }
+        pipelineTask = task
+        activePipelineTasks[pToken] = task
     }
 
     static func isBuildOrTestCommand(_ text: String) -> Bool {
@@ -3112,5 +3472,263 @@ final class OfficeEngine: ObservableObject {
             }
         }
         return nil
+    }
+
+    /// Evaluates whether a single read-only / shell tool family is being called one-by-one across consecutive turns
+    /// without batching or workspace mutations, and returns a speed-brake warning at streak 4 or hard stop at streak 5.
+    nonisolated static func evaluateSingleToolFamilyBrake(
+        iterationTools: [String],
+        didMutateWorkspace: Bool,
+        previousFamily: String,
+        previousStreak: Int
+    ) -> (family: String, streak: Int, warningDirective: String?, forceStop: Bool, recordStrugglePattern: String?) {
+        let normalized = iterationTools.map { PowerShellTools.canonicalToolName($0).lowercased() }
+        let brakeEligible: Set<String> = ["shell", "read_file", "search_code", "find_files", "list_dir", "grep_search", "fetch_web"]
+        guard normalized.count == 1,
+              !didMutateWorkspace,
+              let fam = normalized.first,
+              brakeEligible.contains(fam)
+        else {
+            return ("", 0, nil, false, nil)
+        }
+
+        let newStreak = (fam == previousFamily) ? (previousStreak + 1) : 1
+        if newStreak == 4 {
+            let warning = "[HIZ FRENİ: TOPLU PARALEL VEYA NİHAİ RAPOR] Arka arkaya \(newStreak) turdur yalnızca tek bir `\(fam)` çağrısı yapıyorsun. Bağımsız keşiflerini TEK turda paralel `<tool>` bloğu veya `cmd1 && cmd2` tek `shell` komutu olarak birleştir; mevcut çıktı yeterliyse başka araç çağırmadan hemen 4 bölümlü nihai raporunu yaz."
+            return (fam, newStreak, warning, false, "serial_\(fam)_loop")
+        }
+        if newStreak >= 5 {
+            let warning = "[HIZ FRENİ: ZORUNLU ÖZET] Arka arkaya \(newStreak) tekil `\(fam)` turu sınırına ulaşıldı; eldeki gerçek çıktılarla hemen nihai raporu sun."
+            return (fam, newStreak, warning, true, nil)
+        }
+        return (fam, newStreak, nil, false, nil)
+    }
+
+    /// Catches BOTH repeated single-tool loops AND alternating/batched read-only exploration spirals (e.g. `search_code` -> `shell` -> `read_file` -> `shell`)
+    /// when no edits or team/plan actions occurred. Warns at streak 4 and hard-stops at streak 5.
+    nonisolated static func evaluateExplorationLoopBrake(
+        iterationTools: [String],
+        didProgressInStep: Bool,
+        previousFamily: String,
+        previousSingleStreak: Int,
+        previousExplorationStreak: Int
+    ) -> (family: String, singleStreak: Int, explorationStreak: Int, warningDirective: String?, forceStop: Bool, recordStrugglePattern: String?) {
+        let single = evaluateSingleToolFamilyBrake(
+            iterationTools: iterationTools,
+            didMutateWorkspace: didProgressInStep,
+            previousFamily: previousFamily,
+            previousStreak: previousSingleStreak
+        )
+        let readOnlyExplorationTools: Set<String> = [
+            "shell", "read_file", "search_code", "find_files", "list_dir",
+            "grep_search", "fetch_web", "git_status", "git_diff", "graphify_query", "memory_fetch"
+        ]
+        let normalized = iterationTools.map { PowerShellTools.canonicalToolName($0).lowercased() }
+        let isPureExplorationStep = !didProgressInStep
+            && !normalized.isEmpty
+            && normalized.allSatisfy { readOnlyExplorationTools.contains($0) }
+        let expStreak = isPureExplorationStep ? (previousExplorationStreak + 1) : 0
+
+        let forceStop = single.forceStop || expStreak >= 5
+        let warning: String?
+        if let w = single.warningDirective {
+            warning = w
+        } else if expStreak >= 5 {
+            warning = "[HIZ FRENİ: ZORUNLU ÖZET] Arka arkaya \(expStreak) keşif/terminal turu sınırı doldu; başka araç çağırmadan mevcut gerçek bulgularla hemen nihai raporu sun."
+        } else if expStreak == 4 {
+            warning = "[HIZ FRENİ: YETERLİ KEŞİF] Arka arkaya \(expStreak) turdur yalnızca okuma/arama yapılıyor. Ek arama açmadan elindeki bulgularla ya doğrudan eyleme (`patch_file`/`write_file`/`dismiss_agent`) geç ya da hemen nihai yanıtı ver."
+        } else {
+            warning = nil
+        }
+
+        let struggle = single.recordStrugglePattern ?? (expStreak == 4 ? "serial_exploration_loop" : nil)
+        return (single.family, single.streak, expStreak, warning, forceStop, struggle)
+    }
+
+    /// Dismisses one agent, a comma/newline separated list of agents, or all non-caller agents (`all`/`hepsi`/`*`) in one atomic step.
+    func applyDismissAgentTool(
+        argument: String,
+        callerId: UUID,
+        callerName: String,
+        handoffChain: Set<UUID>
+    ) -> (output: String, recordArg: String, succeeded: Bool) {
+        var raw = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerRaw = raw.lowercased()
+        for actionPrefix in ["fire|||", "dismiss|||", "remove|||", "delete|||", "kick|||", "archive|||"] {
+            if lowerRaw.hasPrefix(actionPrefix) {
+                raw = String(raw.dropFirst(actionPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        let parts = raw.components(separatedBy: "|||")
+        let targetSpec = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = parts.count > 1 ? parts.dropFirst().joined(separator: "|||").trimmingCharacters(in: .whitespacesAndNewlines) : "Görev tamamlandı"
+        let cleanReason = reason.isEmpty ? "Görev tamamlandı" : reason
+
+        let wildcards: Set<String> = ["all", "hepsi", "tümü", "tumu", "bütün", "butun", "*"]
+        let specLower = targetSpec.lowercased()
+        let isWildcard = wildcards.contains(specLower) || specLower.contains("tüm ajan") || specLower.contains("bütün ajan")
+
+        var targetsToProcess: [OfficeAgent] = []
+        var notFound: [String] = []
+
+        if isWildcard {
+            targetsToProcess = agents.filter { $0.id != callerId }
+        } else {
+            let tokens = targetSpec
+                .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            var seenIds = Set<UUID>()
+            for tok in tokens {
+                let lowTok = tok.lowercased()
+                if wildcards.contains(lowTok) {
+                    for a in agents where a.id != callerId && seenIds.insert(a.id).inserted {
+                        targetsToProcess.append(a)
+                    }
+                    continue
+                }
+                if let match = agents.first(where: { $0.name.lowercased() == lowTok || $0.name.lowercased().hasPrefix(lowTok) }) {
+                    if seenIds.insert(match.id).inserted {
+                        targetsToProcess.append(match)
+                    }
+                } else {
+                    notFound.append(tok)
+                }
+            }
+        }
+
+        if targetsToProcess.isEmpty {
+            let msg = notFound.isEmpty
+                ? "Ekipten çıkarılacak başka ajan bulunamadı (yalnızca çağıran ajan aktif)."
+                : "Eşleşen ajan bulunamadı: \(notFound.joined(separator: ", "))."
+            return ("[Dismiss Hatası]: \(msg)", targetSpec, false)
+        }
+
+        var dismissedDescriptions: [String] = []
+        var skippedReasons: [String] = []
+        var removedIds = Set<UUID>()
+
+        for candidate in targetsToProcess {
+            if candidate.id == callerId {
+                skippedReasons.append("\(candidate.name) (kendi kendini çıkaramaz)")
+                continue
+            }
+            if handoffChain.contains(candidate.id) {
+                skippedReasons.append("\(candidate.name) (aktif devir zincirinde bekliyor)")
+                continue
+            }
+            cancelIndividualTask(for: candidate.id)
+            cleanupRemovedAgentUI(id: candidate.id)
+            if browser.pendingHandoffAgentId == candidate.id {
+                browser.pendingHandoffAgentId = nil
+                browser.pendingHumanHandoffReason = nil
+            }
+            removedIds.insert(candidate.id)
+            dismissedDescriptions.append("\(candidate.name) (\(candidate.title))")
+        }
+
+        if !removedIds.isEmpty {
+            agents.removeAll { removedIds.contains($0.id) }
+            if let sel = selectedAgentId, removedIds.contains(sel) {
+                selectedAgentId = agents.first(where: { $0.id == callerId })?.id ?? agents.first?.id
+            }
+            saveConfig()
+            let logMsg = "\(dismissedDescriptions.count) ajan ekipten çıkarıldı: \(dismissedDescriptions.joined(separator: ", ")). Sebep: \(cleanReason)"
+            log(.info, source: callerName, logMsg)
+        }
+
+        var lines: [String] = []
+        if !dismissedDescriptions.isEmpty {
+            lines.append("✅ \(dismissedDescriptions.count) ajan ekipten çıkarıldı ve arşivlendi: \(dismissedDescriptions.joined(separator: ", ")). (Sebep: \(cleanReason))")
+        }
+        if !skippedReasons.isEmpty {
+            lines.append("⏭️ Atlananlar: \(skippedReasons.joined(separator: ", ")).")
+        }
+        if !notFound.isEmpty {
+            lines.append("❓ Bulunamayanlar: \(notFound.joined(separator: ", ")).")
+        }
+        lines.append("Kalan aktif ekip sayısı: \(agents.count).")
+        let out = lines.joined(separator: " ")
+        let succeeded = !removedIds.isEmpty
+        return (succeeded ? "[Ekip Yönetimi]: \(out)" : "[Dismiss Hatası]: \(out)", isWildcard ? "all" : targetSpec, succeeded)
+    }
+
+    /// Builds a concise, informative live reasoning bubble label reflecting the tools just executed in an iteration.
+    nonisolated static func compactIterationToolsLabel(_ rawToolNames: [String]) -> String {
+        guard !rawToolNames.isEmpty else { return "🧠 Akıl" }
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for raw in rawToolNames {
+            let clean = PowerShellTools.canonicalToolName(raw)
+            if counts[clean] == nil { order.append(clean) }
+            counts[clean, default: 0] += 1
+        }
+        let parts = order.prefix(3).map { name -> String in
+            let n = counts[name] ?? 1
+            return n > 1 ? "\(name) ×\(n)" : name
+        }
+        let extra = order.count > 3 ? " +\(order.count - 3)" : ""
+        return parts.joined(separator: ", ") + extra
+    }
+
+    /// Clears conversational histories, plan tasks, file edit logs, and ephemeral floor state for a clean fresh session
+    /// while preserving all configured AI providers, Keychain secrets, projects, SQLite corpus/knowledge, and installed skills.
+    func startFreshSession(clearSQLiteMessages: Bool = true, saveAfter: Bool = true) {
+        if isRunningPipeline || pipelineTask != nil || !activePipelineTasks.isEmpty {
+            cancelPipeline()
+        }
+        for id in Array(activeTasks.keys) {
+            cancelIndividualTask(for: id)
+        }
+        for childMap in activeChildTasks.values {
+            for ct in childMap.values {
+                ct.cancel()
+            }
+        }
+        activeChildTasks.removeAll()
+
+        logs.removeAll()
+        officeDialogues.removeAll()
+        activeBeams.removeAll()
+        flyingPackets.removeAll()
+        fileEdits.removeAll()
+        activePlanGoal = ""
+        planTasks.removeAll()
+        lastPipelineOutputs.removeAll()
+        lastBuildVerification = nil
+        trackedRequests.removeAll()
+        activeSprintSession = nil
+        artifacts.removeAll()
+        selectedArtifactId = nil
+        lastCognitiveSummary = nil
+        budgetWarningMessage = ""
+        lastFailoverNotice = ""
+        failoverEventCount = 0
+        totalToolCallsExecuted = 0
+        searchedTopicsByAgent.removeAll()
+        walkingAgentIds.removeAll()
+        activeWalkMotions.removeAll()
+        agentFacingLeft.removeAll()
+        walkTokens.removeAll()
+        blackboard.clear()
+
+        for i in agents.indices {
+            agents[i].messages.removeAll()
+            agents[i].agyConversationId = nil
+            agents[i].status = .idle
+            agents[i].statusBubble = "Hazır"
+            agents[i].currentZone = .desk
+            agents[i].currentPosition = agents[i].deskPosition
+        }
+        selectedAgentId = agents.first?.id
+
+        if clearSQLiteMessages && shouldPersistMemory {
+            memoryService.clearSessionMessages()
+        }
+        log(.info, source: "Sistem", "Yeni temiz oturum başlatıldı (sağlayıcılar, Keychain anahtarları ve SQLite bilgi tabanı korundu).")
+        if saveAfter {
+            saveConfig()
+        }
     }
 }

@@ -15,8 +15,10 @@ final class ProcessSupervisor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let registryURL: URL
+    private let usesCustomRegistryURL: Bool
 
     init(registryURL: URL? = nil) {
+        self.usesCustomRegistryURL = registryURL != nil
         if let registryURL {
             self.registryURL = registryURL
         } else if let dataRuntime = MemoryIndexService.resolveDataRuntimeDirectory() {
@@ -29,12 +31,16 @@ final class ProcessSupervisor: @unchecked Sendable {
         }
     }
 
+    private var shouldSkipSharedMutationInTests: Bool {
+        !usesCustomRegistryURL && NSClassFromString("XCTestCase") != nil
+    }
+
     func register(pid: Int32, pgid: Int32? = nil, label: String, expectedExecutableSubstring: String) {
-        guard pid > 1 else { return }
+        guard pid > 1, !shouldSkipSharedMutationInTests else { return }
         let resolvedPGID = pgid ?? getpgid(pid)
         lock.lock()
         var list = loadUnlocked()
-        list.removeAll { $0.pid == pid }
+        list.removeAll { $0.pid == pid || kill($0.pid, 0) != 0 }
         list.append(TrackedProcessRecord(
             pid: pid,
             pgid: resolvedPGID > 0 ? resolvedPGID : pid,
@@ -47,6 +53,7 @@ final class ProcessSupervisor: @unchecked Sendable {
     }
 
     func unregister(pid: Int32) {
+        guard !shouldSkipSharedMutationInTests else { return }
         lock.lock()
         var list = loadUnlocked()
         list.removeAll { $0.pid == pid }
@@ -83,6 +90,7 @@ final class ProcessSupervisor: @unchecked Sendable {
     /// Reaps any surviving subprocesses from a previous crash whose command matches its recorded label.
     @discardableResult
     func reapStaleProcessesOnStartup() -> Int {
+        guard !shouldSkipSharedMutationInTests else { return 0 }
         lock.lock()
         let current = loadUnlocked()
         lock.unlock()

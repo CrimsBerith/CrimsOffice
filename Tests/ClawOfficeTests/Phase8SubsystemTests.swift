@@ -96,7 +96,7 @@ final class Phase8SubsystemTests: XCTestCase {
 
         let evren = APIProviderConfig(name: "EVREN", kind: .evren, baseURL: "https://evren.example/v1", apiKey: "evren-k", models: ["m1", "m2", "m3"], defaultModel: "m1")
         let groq = APIProviderConfig(name: "Groq", kind: .groq, baseURL: "https://api.groq.com/openai/v1", apiKey: "gsk-k", models: ["llama-3.3-70b-versatile"], defaultModel: "llama-3.3-70b-versatile")
-        let agents = (1...3).map { i in
+        let autoAgents = (1...3).map { i in
             OfficeAgent(
                 name: "A\(i)",
                 title: "Uzman",
@@ -108,19 +108,46 @@ final class Phase8SubsystemTests: XCTestCase {
                 modelId: "m1",
                 systemPrompt: "Test",
                 deskPosition: Point2D(x: 0.2, y: 0.2),
-                currentPosition: Point2D(x: 0.2, y: 0.2)
+                currentPosition: Point2D(x: 0.2, y: 0.2),
+                modelSelectionMode: .auto
             )
         }
         let payloads = SwarmsRuntimeService.buildAgentPayloads(
-            agents: agents,
+            agents: autoAgents,
             providers: [evren, groq],
             providerStatuses: [:],
             providerCooldowns: [:],
             modelMetrics: [:]
         )
         XCTAssertEqual(payloads.count, 3)
-        // Third agent overflows onto Groq to leave headroom under EVREN's concurrency limit
+        // Third .auto agent overflows onto Groq to leave headroom under EVREN's concurrency limit
         XCTAssertTrue(payloads.contains { $0.provider.kind == "groq" })
+
+        let stickyAgents = (1...3).map { i in
+            OfficeAgent(
+                name: "S\(i)",
+                title: "Denetçi",
+                emoji: "🔍",
+                avatarAsset: "",
+                symbolName: "cpu",
+                accentHex: "#38BDF8",
+                providerId: evren.id,
+                modelId: "m1",
+                systemPrompt: "Test",
+                deskPosition: Point2D(x: 0.2, y: 0.2),
+                currentPosition: Point2D(x: 0.2, y: 0.2),
+                modelSelectionMode: .lockedWithFallback
+            )
+        }
+        let stickyPayloads = SwarmsRuntimeService.buildAgentPayloads(
+            agents: stickyAgents,
+            providers: [evren, groq],
+            providerStatuses: [:],
+            providerCooldowns: [:],
+            modelMetrics: [:]
+        )
+        XCTAssertEqual(stickyPayloads.count, 3)
+        XCTAssertTrue(stickyPayloads.allSatisfy { $0.provider.kind == "evren" && $0.modelName == "m1" })
     }
 
     func testPersonalMemoryPrivacyBoundaryRespectsIncludeFlag() throws {

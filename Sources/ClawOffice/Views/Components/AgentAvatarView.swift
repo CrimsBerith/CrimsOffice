@@ -88,12 +88,12 @@ struct CrimsBrandLogoView: View {
                     RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [Color(hex: "#9F1239"), Color(hex: "#E11D48")],
+                                colors: [Color(hex: "#0369A1"), Color(hex: "#0EA5E9"), Color(hex: "#38BDF8")],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                    Image(systemName: "flame.fill")
+                    Image(systemName: "sparkles")
                         .font(.system(size: size * 0.52, weight: .bold))
                         .foregroundStyle(.white)
                 }

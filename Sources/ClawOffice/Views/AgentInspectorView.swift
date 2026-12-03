@@ -766,10 +766,12 @@ struct AgentInspectorView: View {
                             limit: 5
                         )
                         if !recs.isEmpty {
-                            Section("✨ Rol & Ekip Dengesine Göre Önerilen") {
+                            Section("✨ Rol, Kota & Ekip Dengesine Göre Önerilen") {
                                 ForEach(recs) { r in
-                                    Button("\(r.provider.name) · \(r.modelId)") {
-                                        engine.updateAgent(manualModelUpdate(on: agent, providerId: r.provider.id, modelId: r.modelId))
+                                    Button("\(r.provider.name) · \(r.modelId)  [\(r.note)]") {
+                                        var updated = manualModelUpdate(on: agent, providerId: r.provider.id, modelId: r.modelId)
+                                        updated.statusBubble = "🎯 Seçim: \(r.note)"
+                                        engine.updateAgent(updated)
                                     }
                                 }
                             }
@@ -815,7 +817,9 @@ struct AgentInspectorView: View {
                             existingAgents: engine.agents.filter { $0.id != agent.id },
                             providerStatuses: engine.providerStatuses,
                             providerCooldowns: engine.providerCooldowns,
-                            modelMetrics: engine.modelMetrics
+                            modelMetrics: engine.modelMetrics,
+                            providerQuotaUsage: engine.providerQuotaUsage,
+                            preferZDR: engine.enableZDR
                         )
                         var u = manualModelUpdate(
                             on: agent,
@@ -823,6 +827,7 @@ struct AgentInspectorView: View {
                             modelId: decision.modelId
                         )
                         u.fallbackModelIds = decision.fallbackModelIds
+                        u.statusBubble = "🎯 \(decision.reason)"
                         engine.updateAgent(u)
                     } label: {
                         Image(systemName: "sparkles")

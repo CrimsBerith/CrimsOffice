@@ -37,6 +37,9 @@ final class BudgetGuardService: @unchecked Sendable {
 
     private static let builtInRates: [(pattern: String, rate: ModelPriceRate)] = [
         (":free", .zero),
+        ("-free", .zero),
+        ("big-pickle", .zero),
+        ("openai-fast", .zero),
         ("kilo-auto/free", .zero),
         ("openrouter/free", .zero),
         ("claude-opus", ModelPriceRate(inputPerMillion: 15.0, outputPerMillion: 75.0, cacheReadMultiplier: 0.10)),
@@ -97,8 +100,11 @@ final class BudgetGuardService: @unchecked Sendable {
     }
 
     func rate(for providerKind: ProviderKind, modelId: String) -> (rate: ModelPriceRate, isKnown: Bool) {
-        if providerKind == .antigravityCLI || providerKind == .evren {
+        switch providerKind {
+        case .antigravityCLI, .evren, .nvidia, .cloudflare, .zai, .cerebras, .sambanova, .huggingface, .cohere, .pollinations, .ovhcloud:
             return (.zero, true)
+        default:
+            break
         }
         let lower = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         lock.lock()
