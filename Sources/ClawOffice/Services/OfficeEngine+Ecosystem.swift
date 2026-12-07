@@ -674,7 +674,7 @@ extension OfficeEngine {
                 workspacePath: workspacePath,
                 allowLocalEdits: allowFileWrites,
                 agents: agentPayloads,
-                director: agentPayloads.first,
+                director: SwarmsRuntimeService.preferredDirector(from: agentPayloads),
                 retryPolicy: SwarmsRetryPolicy(maxRetries: 3, initialDelay: 1.0, multiplier: 2.0),
                 blackboardSummary: blackboard.snapshotSummary(),
                 ragSnippets: ragHits.map { "[\($0.source)] \(String($0.snippet.prefix(500)))" },

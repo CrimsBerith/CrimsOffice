@@ -74,6 +74,12 @@ final class OfficeBlackboard: @unchecked Sendable {
     }
 }
 
+/// Lock owners held by ancestor delegations; child delegates inherit them so a nested handoff on the same file
+/// does not deadlock waiting for its own parent.
+enum DelegationLockContext {
+    @TaskLocal static var inheritedOwners: Set<UUID> = []
+}
+
 /// Canonical path lock registry preventing overlapping concurrent edits across parallel delegate / pipeline workers.
 final class FileLockRegistry: @unchecked Sendable {
     private let lock = NSLock()
@@ -105,18 +111,20 @@ final class FileLockRegistry: @unchecked Sendable {
         return out
     }
 
-    func tryAcquire(paths: [String], ownerId: UUID, workspacePath: String) -> Bool {
+    func tryAcquire(paths: [String], ownerId: UUID, workspacePath: String, allowingOwners: Set<UUID> = []) -> Bool {
         let normalized = paths.map { Self.canonicalKey(for: $0, workspacePath: workspacePath) }.filter { !$0.isEmpty }
         guard !normalized.isEmpty else { return true }
 
         lock.lock()
         defer { lock.unlock() }
         for p in normalized {
-            if let existingOwner = ownersByPath[p], existingOwner != ownerId {
+            if let existingOwner = ownersByPath[p], existingOwner != ownerId, !allowingOwners.contains(existingOwner) {
                 return false
             }
         }
         for p in normalized {
+            // Paths already held by an ancestor stay owned by it; claiming them would drop the ancestor's lock on release.
+            if let existingOwner = ownersByPath[p], allowingOwners.contains(existingOwner) { continue }
             ownersByPath[p] = ownerId
         }
         return true

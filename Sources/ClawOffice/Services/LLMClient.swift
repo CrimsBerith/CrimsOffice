@@ -94,7 +94,9 @@ final class LLMClient: Sendable {
         cfg.httpMaximumConnectionsPerHost = 12
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = 35
-        cfg.timeoutIntervalForResource = 300
+        // Hard cap only; real hangs are caught by the per-stream first-token / inter-chunk stall watchdog.
+        // 300 s cut off long but healthy generations (large patches, reasoning models) mid-stream.
+        cfg.timeoutIntervalForResource = 900
         self.init(session: URLSession(configuration: cfg))
     }
 
@@ -2374,20 +2376,24 @@ final class LLMClient: Sendable {
                 box.terminate()
             }
             timer.resume()
+            var outTask: Task<Data, Never>? = nil
+            var errTask: Task<Data, Never>? = nil
             defer {
                 timer.cancel()
+                outTask?.cancel()
+                errTask?.cancel()
                 try? outPipe.fileHandleForReading.close()
                 try? errPipe.fileHandleForReading.close()
             }
 
-            let outTask = Task.detached(priority: .utility) { () -> String in
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                return String(decoding: data.prefix(65_536), as: UTF8.self)
+            let startedOutTask = Task.detached(priority: .utility) { () -> Data in
+                PowerShellTools.readBoundedPipeData(from: outPipe.fileHandleForReading, maxBytes: 65_536).data
             }
-            let errTask = Task.detached(priority: .utility) { () -> String in
-                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                return String(decoding: data.prefix(8_192), as: UTF8.self)
+            let startedErrTask = Task.detached(priority: .utility) { () -> Data in
+                PowerShellTools.readBoundedPipeData(from: errPipe.fileHandleForReading, maxBytes: 8_192).data
             }
+            outTask = startedOutTask
+            errTask = startedErrTask
 
             let status: Int32 = try await withCheckedThrowingContinuation { cont in
                 p.terminationHandler = { finishedProc in
@@ -2403,14 +2409,16 @@ final class LLMClient: Sendable {
                     }
                 } catch {
                     p.terminationHandler = nil
+                    try? outPipe.fileHandleForWriting.close()
+                    try? errPipe.fileHandleForWriting.close()
                     if exitResumeFlag.fire() {
                         cont.resume(throwing: error)
                     }
                 }
             }
 
-            let outStr = await outTask.value
-            let errStr = await errTask.value
+            let outStr = String(decoding: await startedOutTask.value, as: UTF8.self)
+            let errStr = String(decoding: await startedErrTask.value, as: UTF8.self)
             let wasTimedOut = !timedOut.fire()
             return (status, outStr, errStr, wasTimedOut)
         } onCancel: {
@@ -2671,6 +2679,8 @@ final class LLMClient: Sendable {
                 try p.run()
             } catch {
                 p.terminationHandler = nil
+                try? outPipe.fileHandleForWriting.close()
+                try? errPipe.fileHandleForWriting.close()
                 termBox.complete(-1)
                 throw error
             }
@@ -2684,8 +2694,8 @@ final class LLMClient: Sendable {
             }
 
             let startedErrTask = Task.detached(priority: .utility) { () -> String in
-                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                return String(decoding: data.prefix(16_384), as: UTF8.self)
+                let res = PowerShellTools.readBoundedPipeData(from: errPipe.fileHandleForReading, maxBytes: 16_384)
+                return String(decoding: res.data, as: UTF8.self)
             }
             errTask = startedErrTask
 

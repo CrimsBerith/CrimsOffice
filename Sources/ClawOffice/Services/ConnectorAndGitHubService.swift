@@ -1027,8 +1027,12 @@ enum ConnectorAndGitHubService {
                 }
 
                 if let inPipe, let stdinData {
-                    try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
-                    try? inPipe.fileHandleForWriting.close()
+                    // Write stdin off-thread: a child that never reads stdin would otherwise block this write forever
+                    // (pipe buffer ~64 KB) before the timeout below could ever fire.
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                        try? inPipe.fileHandleForWriting.close()
+                    }
                 }
 
                 let waitResult = exitSemaphore.wait(timeout: .now() + max(0.2, timeoutSeconds))

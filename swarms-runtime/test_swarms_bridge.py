@@ -718,7 +718,7 @@ class SwarmsBridgeTests(unittest.TestCase):
         self.assertAlmostEqual(sonnet_usd, 1.65, places=2)
 
     def test_v8_ipc_contract_blackboard_rag_zdr_and_version(self) -> None:
-        self.assertEqual(sb.BRIDGE_VERSION, "2026.12.03.1")
+        self.assertEqual(sb.BRIDGE_VERSION, "2026.12.07.1")
         p_or = sb.ProviderSpec(
             kind="openRouter",
             name="OpenRouter",
@@ -1096,6 +1096,99 @@ class SwarmsBridgeTests(unittest.TestCase):
             prov = sb.ProviderSpec(kind=kind, name=kind, base_url="https://example.test/v1")
             self.assertGreaterEqual(sb.RuntimeLoadTracker.provider_concurrency_limit(prov), 4)
             self.assertEqual(sb.estimate_usage_usd(kind, model, 10000, 5000), 0.0)
+
+
+    def test_cycle8_slot_lease_held_until_abandoned_http_finishes(self) -> None:
+        import threading
+        sb.RUNTIME_TRACKER.clear()
+        prov = sb.ProviderSpec(kind="zai", name="Z.ai", base_url="https://zai.example/v1", api_key="zai-key-123456", model_name="glm")
+        spec = sb.AgentSpec(name="Kodcu", title="Dev", model_name="glm", provider=prov)
+        cancel = {"v": False}
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_sync(self_llm, p, m, task=None, messages=None):
+            started.set()
+            release.wait(5)
+            return "late"
+
+        llm = sb.ResilientSwarmsLLM(spec, cancel_check=lambda: cancel["v"])
+        with patch.object(sb.ResilientSwarmsLLM, "_call_http_provider_sync", slow_sync):
+            err = {}
+            def go():
+                try:
+                    llm.run("task")
+                except BaseException as exc:  # noqa: BLE001
+                    err["e"] = exc
+            th = threading.Thread(target=go)
+            th.start()
+            self.assertTrue(started.wait(2))
+            cancel["v"] = True
+            th.join(3)
+            self.assertIsInstance(err.get("e"), sb.SwarmCancelledError)
+            # Orphaned HTTP call still running -> Z.ai slot (limit 1) must stay occupied
+            self.assertEqual(sb.RUNTIME_TRACKER.provider_in_flight(prov), 1)
+            release.set()
+            for _ in range(40):
+                if sb.RUNTIME_TRACKER.provider_in_flight(prov) == 0:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(sb.RUNTIME_TRACKER.provider_in_flight(prov), 0)
+        sb.RUNTIME_TRACKER.clear()
+
+    def test_cycle8_native_topologies_director_dedupe_and_client_run_id(self) -> None:
+        sb.RUNTIME_TRACKER.clear()
+        evren = {"kind": "evren", "name": "EVREN", "base_url": "https://evren.example/v1", "api_key": "evren-key-xyz", "model_name": "m"}
+        agents = [
+            {"name": "Kodcu", "title": "Swift Geliştirici", "role": "developer", "provider": evren},
+            {"name": "Mimar", "title": "Kıdemli Mimar", "role": "architect", "provider": evren},
+            {"name": "Testci", "title": "QA", "role": "qa", "provider": evren},
+        ]
+        calls = []
+
+        def fake_http(self_llm, prov, model, task=None, messages=None):
+            name = self_llm.spec.name
+            calls.append(name)
+            text = (messages or [{}])[-1].get("content", "") if messages else (task or "")
+            if "YALNIZCA JSON dizi" in text:
+                return '[{"agent": "Kodcu", "task": "kodla"}, {"agent": "Testci", "task": "test et"}]'
+            if "YALNIZCA JSON döndür" in text:
+                return '{"agent": "Testci", "reason": "test"}'
+            return f"[{name}] tamam"
+
+        with patch.object(sb.ResilientSwarmsLLM, "_call_http_provider", fake_http):
+            for topo in ("HierarchicalSwarm", "PlannerWorkerSwarm", "MultiAgentRouter", "GroupChat"):
+                calls.clear()
+                res = self.client.post("/v1/swarm/run", json={
+                    "task": "Uygulama yap", "swarm_type": topo, "agents": agents,
+                    "director": agents[0], "run_id": "client-run-abc123",
+                })
+                body = res.json()
+                self.assertEqual(res.status_code, 200, body)
+                self.assertNotIn("Fallback", body["swarm_type"], f"{topo} fell back: {body['swarm_type']}")
+                self.assertEqual(body["run_id"], "client-run-abc123")
+                self.assertTrue(body["final_output"].strip())
+                if topo in ("HierarchicalSwarm", "PlannerWorkerSwarm"):
+                    # Legacy director=agents[0] duplicate is ignored; architect coordinates and is not a worker
+                    self.assertEqual(calls[0], "Mimar")
+                    self.assertIn("Kodcu", calls)
+                if topo == "MultiAgentRouter":
+                    self.assertEqual(body["steps"][-1]["agent_name"], "Testci")
+            bad = self.client.post("/v1/swarm/run", json={"task": "x", "swarm_type": "SequentialWorkflow", "agents": agents[:1], "run_id": "../evil"})
+            self.assertEqual(bad.status_code, 200, bad.text)
+            self.assertNotEqual(bad.json().get("run_id"), "../evil")
+        sb.RUNTIME_TRACKER.clear()
+
+    def test_cycle8_director_fallback_secret_redacted_and_role_word_boundary(self) -> None:
+        prov = sb.ProviderSpec(kind="custom", base_url="https://x/v1", api_key="primary-secret-1")
+        fb = sb.ProviderSpec(kind="custom", base_url="https://y/v1", api_key="director-fallback-secret")
+        director = sb.AgentSpec(name="D", provider=prov, fallback_provider=fb)
+        req = sb.SwarmRunRequest(task="t", agents=[sb.AgentSpec(name="A", provider=prov)], director=director)
+        self.assertIn("director-fallback-secret", sb._collect_secrets(req))
+        self.assertEqual(sb.map_role("Build Engineer", ""), "developer")
+        self.assertEqual(sb.map_role("UI Tasarımcı", ""), "designer")
+        self.assertFalse(sb._is_non_retryable_model_error(RuntimeError("context was 14004 tokens")))
+        self.assertTrue(sb._is_non_retryable_model_error(RuntimeError("HTTP Error 429: Too Many Requests")))
 
 
 if __name__ == "__main__":
