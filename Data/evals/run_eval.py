@@ -156,7 +156,8 @@ def sync_eval_calibrations(summary: Dict[str, Any]) -> int:
 
 
 def run_suite(mode: str, out_file: Path | None) -> Dict[str, Any]:
-    tasks = [json.loads(ln) for ln in SUITE_PATH.open("r", encoding="utf-8") if ln.strip()]
+    with SUITE_PATH.open("r", encoding="utf-8") as suite_fh:
+        tasks = [json.loads(ln) for ln in suite_fh if ln.strip()]
     started = time.time()
     by_cat: Dict[str, Dict[str, int]] = {}
     details: List[Dict[str, Any]] = []

@@ -558,6 +558,7 @@ struct ChatMessageBubbleView: View {
                 compact: true,
                 textColor: isUser ? Color.white : Color.primary
             )
+            .equatable()
             .tint(isUser ? Color.white : Color.accentColor)
             .textSelection(.enabled)
             .frame(maxWidth: isUser ? nil : .infinity, alignment: .leading)

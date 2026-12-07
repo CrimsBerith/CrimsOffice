@@ -574,6 +574,9 @@ final class OfficeEngine: ObservableObject {
     var activeTaskTokens: [UUID: UUID] = [:]
     var activeChildTasks: [UUID: [UUID: Task<Void, Never>]] = [:]
     var activePipelineTasks: [UUID: Task<Void, Never>] = [:]
+    /// Number of in-progress `executeTurn` calls per agent (top-level turns wait for each other so one agent's
+    /// chat history is never interleaved by a desk message + pipeline step running at the same time).
+    var agentActiveTurnCounts: [UUID: Int] = [:]
     var pipelineTask: Task<Void, Never>? = nil
     var pipelineToken: UUID? = nil
     var providerCooldowns: [UUID: Date] = [:]
@@ -974,8 +977,10 @@ final class OfficeEngine: ObservableObject {
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
                 proc.arguments = ["init", "-q"]
                 proc.currentDirectoryURL = rootURL
-                try? proc.run()
-                proc.waitUntilExit()
+                // waitUntilExit on a process that failed to launch raises an ObjC exception (crash)
+                if (try? proc.run()) != nil {
+                    proc.waitUntilExit()
+                }
             }
         } catch {
             return (false, "Proje klasörü oluşturulamadı: \(error.localizedDescription)")
@@ -2679,7 +2684,10 @@ final class OfficeEngine: ObservableObject {
             "http 401", "http 403", "unauthorized", "authentication",
             "invalid token", "sign in again", "invalid url",
             "geçersiz api", "api anahtarı", "could not connect",
-            "cannot connect", "cannot find host", "connection refused", "bulunamadı"
+            "cannot connect", "cannot find host", "connection refused",
+            // Only a missing CLI binary is provider-fatal; generic "bulunamadı" (e.g. "JSON choices alanı bulunamadı")
+            // used to mark the whole provider offline for 5 minutes after one malformed response.
+            "agy) bulunamadı", "agy cli bulunamadı"
         ]
         return markers.contains { lower.contains($0) }
     }

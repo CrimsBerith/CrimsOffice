@@ -12,7 +12,6 @@ import asyncio
 import gc
 import hashlib
 import hmac
-import json
 import math
 import os
 import resource
@@ -57,6 +56,18 @@ def deterministic_sparse_dense_vec(text: str, dim: int = 384) -> List[float]:
     return vec
 
 
+LOAD_RETRY_BACKOFF_SECONDS = 300.0
+MAX_TEXT_CHARS = 8000
+
+
+async def _json_body(req: Any) -> Dict[str, Any]:
+    try:
+        body = await req.json()
+    except Exception:  # noqa: BLE001
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 class LazyRetrievalEngine:
     """Thread-safe lazy loader with 15-minute idle model eviction."""
 
@@ -67,6 +78,10 @@ class LazyRetrievalEngine:
         self._last_used_at: float = 0.0
         self._backend_mode: str = "unloaded"
         self._warming: bool = False
+        # After a failed model load, skip reload attempts for a while: retrying torch/model import on every
+        # request added seconds of latency per call while the fallback answered anyway.
+        self._embed_retry_after: float = 0.0
+        self._rerank_retry_after: float = 0.0
 
     def _touch(self) -> None:
         self._last_used_at = time.time()
@@ -84,6 +99,9 @@ class LazyRetrievalEngine:
             return None
         if self._embedder is not None:
             return self._embedder
+        if time.time() < self._embed_retry_after:
+            self._backend_mode = "deterministic-fallback"
+            return None
         try:
             import torch  # type: ignore
             from sentence_transformers import SentenceTransformer  # type: ignore
@@ -98,7 +116,9 @@ class LazyRetrievalEngine:
             )
             self._embedder.max_seq_length = 512
             self._backend_mode = f"qwen3-local-{dev}"
-        except Exception:
+        except Exception as exc:
+            print(f"[retrieval_bridge] WARN: embedder fallback ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
+            self._embed_retry_after = time.time() + LOAD_RETRY_BACKOFF_SECONDS
             self._embedder = None
             self._backend_mode = "deterministic-fallback"
         return self._embedder
@@ -110,6 +130,8 @@ class LazyRetrievalEngine:
             return None
         if self._reranker is not None:
             return self._reranker
+        if time.time() < self._rerank_retry_after:
+            return None
         try:
             import torch  # type: ignore
             from transformers import AutoModelForSequenceClassification, AutoTokenizer  # type: ignore
@@ -126,7 +148,9 @@ class LazyRetrievalEngine:
             ).to(dev).eval()
             self._reranker = (tok, mdl, dev)
             self._backend_mode = f"qwen3-local-{dev}"
-        except Exception:
+        except Exception as exc:
+            print(f"[retrieval_bridge] WARN: reranker fallback ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
+            self._rerank_retry_after = time.time() + LOAD_RETRY_BACKOFF_SECONDS
             self._reranker = None
             self._backend_mode = "deterministic-fallback"
         return self._reranker
@@ -195,7 +219,7 @@ class LazyRetrievalEngine:
                 cos = sum(a * b for a, b in zip(q_vec, d_vec))
                 scored.append({"index": idx, "score": round(cos, 5)})
             scored.sort(key=lambda x: (-x["score"], x["index"]))
-            return {"model": EMBED_MODEL_ID, "backend": self._backend_mode, "results": scored[:top_k]}
+            return {"model": "deterministic-384", "backend": self._backend_mode, "results": scored[:top_k]}
 
     def unload_if_idle(self, now: float | None = None) -> bool:
         t = now or time.time()
@@ -267,17 +291,20 @@ def build_app():
     async def embed_ep(req: Request) -> JSONResponse:
         if not _is_authorized(req):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        body = await req.json()
-        texts = [str(x) for x in (body.get("texts") or [])][:64]
+        body = await _json_body(req)
+        texts = [str(x)[:MAX_TEXT_CHARS] for x in (body.get("texts") or [])][:64]
         return JSONResponse(await asyncio.to_thread(ENGINE.embed, texts))
 
     async def rerank_ep(req: Request) -> JSONResponse:
         if not _is_authorized(req):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-        body = await req.json()
-        query = str(body.get("query") or "")
-        docs = [str(x) for x in (body.get("documents") or body.get("candidates") or [])][:64]
-        top_k = max(1, min(32, int(body.get("top_k") or 8)))
+        body = await _json_body(req)
+        query = str(body.get("query") or "")[:MAX_TEXT_CHARS]
+        docs = [str(x)[:MAX_TEXT_CHARS] for x in (body.get("documents") or body.get("candidates") or [])][:64]
+        try:
+            top_k = max(1, min(32, int(body.get("top_k") or 8)))
+        except (TypeError, ValueError):
+            top_k = 8
         return JSONResponse(await asyncio.to_thread(ENGINE.rerank, query, docs, top_k))
 
     async def warmup_ep(req: Request) -> JSONResponse:

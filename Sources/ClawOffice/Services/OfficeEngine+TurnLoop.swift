@@ -56,23 +56,41 @@ extension OfficeEngine {
         let editIdsBefore = Set(fileEdits.map(\.id))
         let candidateLockPaths = FileLockRegistry.extractCandidatePaths(from: subTask, workspacePath: workspacePath)
         let lockOwner = UUID()
+        let inheritedLockOwners = DelegationLockContext.inheritedOwners
         if !candidateLockPaths.isEmpty {
-            _ = fileLocks.tryAcquire(paths: candidateLockPaths, ownerId: lockOwner, workspacePath: workspacePath)
+            // Previously the acquire result was ignored, so two parallel delegates could edit the same file concurrently.
+            var acquired = fileLocks.tryAcquire(paths: candidateLockPaths, ownerId: lockOwner, workspacePath: workspacePath, allowingOwners: inheritedLockOwners)
+            if !acquired {
+                log(.info, source: callerName, "🔒 \(peer.name) aynı dosyalar üzerinde çalışan başka bir görevi bekliyor...")
+                if let curIdx = agents.firstIndex(where: { $0.id == agentId }) {
+                    agents[curIdx].statusBubble = "🔒 Dosya kilidi bekleniyor..."
+                }
+                let deadline = Date().addingTimeInterval(120)
+                while !acquired && !Task.isCancelled && Date() < deadline {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    acquired = fileLocks.tryAcquire(paths: candidateLockPaths, ownerId: lockOwner, workspacePath: workspacePath, allowingOwners: inheritedLockOwners)
+                }
+                if !acquired && !Task.isCancelled {
+                    log(.warning, source: callerName, "🔒 Dosya kilidi 120 sn içinde boşalmadı; \(peer.name) dikkatli (çakışma riskiyle) devam ediyor.")
+                }
+            }
         }
         defer {
             fileLocks.release(ownerId: lockOwner)
         }
         let childToken = UUID()
-        let childTask = Task { @MainActor [weak self] () -> String? in
-            guard let self else { return nil }
-            return await self.executeTurn(
-                agentId: peer.id,
-                prompt: "[\(callerName) EKİP GÖREVİ]\n\(subTask)",
-                zone: zone,
-                handoffDepth: handoffDepth + 1,
-                handoffChain: nextChain,
-                turnToken: childToken
-            )
+        let childTask = DelegationLockContext.$inheritedOwners.withValue(inheritedLockOwners.union([lockOwner])) {
+            Task { @MainActor [weak self] () -> String? in
+                guard let self else { return nil }
+                return await self.executeTurn(
+                    agentId: peer.id,
+                    prompt: "[\(callerName) EKİP GÖREVİ]\n\(subTask)",
+                    zone: zone,
+                    handoffDepth: handoffDepth + 1,
+                    handoffChain: nextChain,
+                    turnToken: childToken
+                )
+            }
         }
         activeChildTasks[peer.id, default: [:]][childToken] = Task { @MainActor in
             await withTaskCancellationHandler {
@@ -534,6 +552,27 @@ extension OfficeEngine {
 
     @discardableResult
     func executeTurn(agentId: UUID, prompt: String, zone: OfficeZone, handoffDepth: Int = 0, handoffChain: Set<UUID> = [], turnToken: UUID? = nil, attachments: [ChatAttachment] = [], appendUserMessage: Bool = true, forceOneTurnFallback: Bool = false) async -> String? {
+        // Top-level turns (desk chat, cron, pipeline steps) queue behind any turn already running on this agent.
+        // Delegated turns (depth > 0) never wait, and a waiting turn holds no locks, so this cannot deadlock.
+        if handoffDepth == 0, (agentActiveTurnCounts[agentId] ?? 0) > 0 {
+            if let ai = agents.firstIndex(where: { $0.id == agentId }) {
+                agents[ai].statusBubble = "⏳ Önceki görev bitiyor..."
+            }
+            let waitDeadline = Date().addingTimeInterval(180)
+            while (agentActiveTurnCounts[agentId] ?? 0) > 0 && !Task.isCancelled && Date() < waitDeadline {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            if Task.isCancelled { return nil }
+        }
+        agentActiveTurnCounts[agentId, default: 0] += 1
+        defer {
+            let remaining = (agentActiveTurnCounts[agentId] ?? 1) - 1
+            if remaining <= 0 {
+                agentActiveTurnCounts.removeValue(forKey: agentId)
+            } else {
+                agentActiveTurnCounts[agentId] = remaining
+            }
+        }
         guard let initialIdx = agents.firstIndex(where: { $0.id == agentId }),
               let prov = provider(for: agents[initialIdx].providerId) else { return nil }
 

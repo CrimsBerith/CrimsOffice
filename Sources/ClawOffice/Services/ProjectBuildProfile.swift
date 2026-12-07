@@ -204,8 +204,9 @@ enum EnvironmentSDKProbe {
             proc.standardOutput = outPipe
             proc.standardError = FileHandle.nullDevice
             proc.standardInput = FileHandle.nullDevice
+            defer { try? outPipe.fileHandleForReading.close() }
             if (try? proc.run()) != nil {
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let data = PowerShellTools.readBoundedPipeData(from: outPipe.fileHandleForReading, maxBytes: 1_048_576).data
                 proc.waitUntilExit()
                 if proc.terminationStatus == 0 {
                     snap.availableIOSSimulators = parseSimctlJSON(data)
@@ -856,8 +857,8 @@ enum AppProjectScaffold {
                     }
 
                     private func authenticateGameCenter() {
-                        GKLocalPlayer.local.authenticateHandler = { _, error in
-                            Task { @MainActor [weak self] in
+                        GKLocalPlayer.local.authenticateHandler = { [weak self] _, error in
+                            Task { @MainActor in
                                 self?.isGameCenterAuthenticated = (error == nil && GKLocalPlayer.local.isAuthenticated)
                             }
                         }

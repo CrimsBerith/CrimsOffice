@@ -164,4 +164,66 @@ final class Phase1EngineAndClientTests: XCTestCase {
         XCTAssertTrue(OfficeEngine.isBuildOrTestCommand("python3 -m py_compile a.py"))
         XCTAssertTrue(OfficeEngine.isBuildOrTestCommand("go test ./..."))
     }
+
+    func testReadBoundedPipeDataAndAntigravityCLICancellationNeverCrashOnClosedPipe() async throws {
+        // 1. Pre-closed FileHandle must return empty Data safely instead of throwing ObjC NSFileHandleOperationException
+        let closedPipe = Pipe()
+        try closedPipe.fileHandleForReading.close()
+        let closedRead = PowerShellTools.readBoundedPipeData(from: closedPipe.fileHandleForReading, maxBytes: 16_384)
+        XCTAssertTrue(closedRead.data.isEmpty)
+        XCTAssertFalse(closedRead.truncated)
+
+        // 2. Concurrent close vs detached reader race must stay crash-free
+        for _ in 0..<25 {
+            let racePipe = Pipe()
+            let readTask = Task.detached(priority: .utility) {
+                PowerShellTools.readBoundedPipeData(from: racePipe.fileHandleForReading, maxBytes: 16_384).data
+            }
+            try? racePipe.fileHandleForReading.close()
+            try? racePipe.fileHandleForWriting.close()
+            _ = await readTask.value
+        }
+
+        // 3. Rapid cancellation of Antigravity CLI stream & model probe never aborts inside stderr/stdout reader
+        let ws = tmpRoot.appendingPathComponent("agy_ws", isDirectory: true)
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        let mockCLI = ws.appendingPathComponent("mock-agy.sh")
+        try "#!/bin/sh\necho \"mock-stderr\" >&2\nsleep 2\n".write(to: mockCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mockCLI.path)
+
+        let cliProvider = APIProviderConfig(
+            id: UUID(),
+            name: "MockAgy",
+            kind: .antigravityCLI,
+            baseURL: mockCLI.path,
+            apiKey: "",
+            models: ["gemini-4-hydrogen-xhigh"],
+            defaultModel: "gemini-4-hydrogen-xhigh"
+        )
+
+        for i in 0..<8 {
+            let task = Task {
+                try await LLMClient.shared.streamChat(
+                    provider: cliProvider,
+                    model: "gemini-4-hydrogen-xhigh",
+                    systemPrompt: "test",
+                    messages: [ChatMessage(role: "user", content: "ping \(i)")],
+                    temperature: 0.1,
+                    stream: true,
+                    workspacePath: ws.path,
+                    onDelta: { _ in }
+                )
+            }
+            try await Task.sleep(nanoseconds: UInt64((i % 4) * 5_000_000 + 2_000_000))
+            task.cancel()
+            _ = try? await task.value
+
+            let modelsTask = Task {
+                try await LLMClient.shared.fetchModels(provider: cliProvider)
+            }
+            try await Task.sleep(nanoseconds: 2_000_000)
+            modelsTask.cancel()
+            _ = try? await modelsTask.value
+        }
+    }
 }

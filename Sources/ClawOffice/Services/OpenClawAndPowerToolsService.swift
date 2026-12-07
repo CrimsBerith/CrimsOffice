@@ -1630,8 +1630,9 @@ enum PowerShellTools {
         pkill.standardInput = FileHandle.nullDevice
         pkill.standardOutput = FileHandle.nullDevice
         pkill.standardError = FileHandle.nullDevice
-        try? pkill.run()
-        pkill.waitUntilExit()
+        if (try? pkill.run()) != nil {
+            pkill.waitUntilExit()
+        }
         if childPgid > 1 && childPgid == pid && childPgid != ownPgid {
             kill(-childPgid, SIGTERM)
         }
@@ -1645,8 +1646,9 @@ enum PowerShellTools {
             pkillForce.standardInput = FileHandle.nullDevice
             pkillForce.standardOutput = FileHandle.nullDevice
             pkillForce.standardError = FileHandle.nullDevice
-            try? pkillForce.run()
-            pkillForce.waitUntilExit()
+            if (try? pkillForce.run()) != nil {
+                pkillForce.waitUntilExit()
+            }
             if childPgid > 1 && childPgid == pid && childPgid != ownPgid {
                 kill(-childPgid, SIGKILL)
             }

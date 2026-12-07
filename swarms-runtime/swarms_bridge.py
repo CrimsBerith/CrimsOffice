@@ -64,12 +64,8 @@ from swarms import (  # noqa: E402
     Agent,
     ConcurrentWorkflow,
     DebateWithJudge,
-    GroupChat,
-    HierarchicalSwarm,
     MajorityVoting,
     MixtureOfAgents,
-    MultiAgentRouter,
-    PlannerWorkerSwarm,
     SequentialWorkflow,
     SwarmRouter,
 )
@@ -77,7 +73,7 @@ import uvicorn  # noqa: E402
 
 
 STARTED_AT = time.time()
-BRIDGE_VERSION = "2026.12.03.1"
+BRIDGE_VERSION = "2026.12.07.1"
 MAX_RUN_HISTORY = 50
 DEFAULT_HOST = os.environ.get("SWARMS_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("SWARMS_PORT", "8765"))
@@ -98,6 +94,51 @@ def _is_cancelled_error(exc: Optional[BaseException], cancel_check: Optional[Any
     return "iptal edildi" in str(exc).lower()
 
 
+import threading as _lease_threading
+
+_LEASE_CTX = _lease_threading.local()
+
+
+class _SlotLease:
+    """Owns one provider concurrency slot; released only after every abandoned (cancelled) HTTP thread exits.
+
+    Without this, a cancelled run released its slot immediately while the orphaned HTTP request kept running,
+    so strict caps (Z.ai=1, EVREN=3) were silently exceeded and providers answered with 429.
+    """
+
+    def __init__(self, prov: "ProviderSpec", model: str) -> None:
+        self._prov = prov
+        self._model = model
+        self._lock = _lease_threading.Lock()
+        self._pending = 0
+        self._closed = False
+        self._released = False
+
+    def _should_release_locked(self) -> bool:
+        if self._closed and self._pending == 0 and not self._released:
+            self._released = True
+            return True
+        return False
+
+    def adopt_abandoned(self) -> None:
+        with self._lock:
+            self._pending += 1
+
+    def abandoned_finished(self) -> None:
+        with self._lock:
+            self._pending = max(0, self._pending - 1)
+            release = self._should_release_locked()
+        if release:
+            RUNTIME_TRACKER.end_in_flight(self._prov, self._model)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            release = self._should_release_locked()
+        if release:
+            RUNTIME_TRACKER.end_in_flight(self._prov, self._model)
+
+
 def _run_interruptible(fn: Any, cancel_check: Optional[Any] = None, poll_interval: float = 0.15) -> Any:
     """Runs blocking HTTP provider I/O on a worker thread so cancellation aborts within <=150ms."""
     if cancel_check is None:
@@ -106,6 +147,9 @@ def _run_interruptible(fn: Any, cancel_check: Optional[Any] = None, poll_interva
         raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
     import threading
     done = threading.Event()
+    state_lock = threading.Lock()
+    abandoned = [False]
+    lease: Optional[_SlotLease] = getattr(_LEASE_CTX, "lease", None)
     box: Dict[str, Any] = {}
 
     def _runner() -> None:
@@ -114,15 +158,27 @@ def _run_interruptible(fn: Any, cancel_check: Optional[Any] = None, poll_interva
         except BaseException as exc:  # noqa: BLE001
             box["error"] = exc
         finally:
-            done.set()
+            with state_lock:
+                done.set()
+                was_abandoned = abandoned[0]
+            if was_abandoned and lease is not None:
+                lease.abandoned_finished()
+
+    def _abandon_and_raise() -> None:
+        with state_lock:
+            if not done.is_set():
+                abandoned[0] = True
+                if lease is not None:
+                    lease.adopt_abandoned()
+        raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
 
     th = threading.Thread(target=_runner, daemon=True, name="swarms-http-call")
     th.start()
     while not done.wait(timeout=poll_interval):
         if cancel_check():
-            raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
+            _abandon_and_raise()
     if cancel_check():
-        raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
+        _abandon_and_raise()
     if "error" in box:
         raise box["error"]
     return box.get("result")
@@ -383,6 +439,8 @@ class SwarmTelemetryCollector:
     def log_event(self, message: str) -> None:
         with self._lock:
             self.events.append(message[:240])
+            if len(self.events) > 200:
+                del self.events[:-200]
 
     def record_edited_file(self, rel_path: str) -> None:
         clean = (rel_path or "").strip()
@@ -544,6 +602,10 @@ class SwarmRunRequest(BaseModel):
     rag_snippets: List[str] = Field(default_factory=list)
     budget_max_usd: float = 0.0
     enable_zdr: bool = False
+    run_id: Optional[str] = None
+
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 
 
 @dataclass
@@ -860,9 +922,9 @@ def map_role(title: str, explicit_role: str) -> str:
         return "director"
     if any(k in low for k in ("denet", "audit", "güvenlik")):
         return "auditor"
-    if any(k in low for k in ("qa", "test")):
+    if re.search(r"\bqa\b", low) or "test" in low:
         return "qa"
-    if any(k in low for k in ("tasar", "design", "ui", "ux")):
+    if any(k in low for k in ("tasar", "design")) or re.search(r"\b(ui|ux)\b", low):
         return "designer"
     if any(k in low for k in ("araştır", "research")):
         return "researcher"
@@ -886,10 +948,12 @@ def _is_provider_fatal_error(exc: Exception) -> bool:
 def _is_non_retryable_model_error(exc: Exception) -> bool:
     """Returns True when retrying the exact same model wastes latency/backoff instead of failing over."""
     low = str(exc).lower()
+    if re.search(r"(?<!\d)(400|404|429)(?!\d)", low):
+        return True
     markers = (
-        "429", "resource_exhausted", "individual quota reached", "quota",
+        "resource_exhausted", "individual quota reached", "quota",
         "rate limit", "ratelimiterror", "too many requests",
-        "400", "404", "model_not_found", "not found", "invalid model",
+        "model_not_found", "not found", "invalid model",
         "boş içerik döndürdü", "boş choices yanıtı", "boş çıktı döndürdü",
         "context length", "maximum context", "token limit",
     )
@@ -979,6 +1043,10 @@ _BLOCKED_BRIDGE_FILENAMES = {
 }
 
 _BLOCKED_BRIDGE_DIRS = {".git", ".ssh", ".gnupg", ".aws", ".kube"}
+_SEARCH_SKIP_DIRS = {
+    "node_modules", "build", "DerivedData", "Pods", "Carthage", "venv", "__pycache__",
+    "dist", "target", ".build", ".venv", "Library", "Temp", "obj",
+}
 
 
 def _safe_resolve_workspace_path(workspace_path: str, rel_path: str) -> Optional[Path]:
@@ -1063,20 +1131,34 @@ def _execute_bridge_local_tool(
         if not query:
             return "Hata: Boş arama sorgusu."
         hits: List[str] = []
-        for p in ws_root.rglob("*"):
-            if not p.is_file() or any(part.startswith(".") for part in p.relative_to(ws_root).parts):
-                continue
-            if p.stat().st_size > 1_000_000:
-                continue
-            try:
-                content = p.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            for idx, ln in enumerate(content.splitlines(), start=1):
-                if query.lower() in ln.lower():
-                    hits.append(f"{p.relative_to(ws_root)}:{idx}: {ln.strip()[:140]}")
-                    if len(hits) >= 40:
-                        return "\n".join(hits)
+        q_low = query.lower()
+        scanned = 0
+        for dirpath, dirnames, filenames in os.walk(ws_root):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and d not in _SEARCH_SKIP_DIRS
+            )
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                p = Path(dirpath) / fname
+                try:
+                    if not p.is_file() or p.stat().st_size > 1_000_000:
+                        continue
+                    content = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                scanned += 1
+                if "\x00" in content[:1024]:
+                    continue
+                if q_low in content.lower():
+                    for idx, ln in enumerate(content.splitlines(), start=1):
+                        if q_low in ln.lower():
+                            hits.append(f"{p.relative_to(ws_root)}:{idx}: {ln.strip()[:140]}")
+                            if len(hits) >= 40:
+                                return "\n".join(hits)
+                if scanned >= 5000:
+                    return "\n".join(hits) or "Eşleşme bulunamadı (5000 dosya tarandı, sınır)."
         return "\n".join(hits) or "Eşleşme bulunamadı."
 
     if name in ("write_file", "patch_file"):
@@ -1627,6 +1709,9 @@ class ResilientSwarmsLLM:
                 continue
 
             current_delay = initial_delay
+            lease = _SlotLease(prov, model)
+            prev_lease = getattr(_LEASE_CTX, "lease", None)
+            _LEASE_CTX.lease = lease
             try:
                 for attempt in range(max_attempts):
                     self._abort_if_stopped_or_over_budget()
@@ -1685,7 +1770,8 @@ class ResilientSwarmsLLM:
                             time.sleep(min(0.15, max(0.0, sleep_until - time.time())))
                         current_delay *= multiplier
             finally:
-                RUNTIME_TRACKER.end_in_flight(prov, model)
+                _LEASE_CTX.lease = prev_lease
+                lease.close()
 
         raise RuntimeError(redact_secrets(" | ".join(errors[-4:]), secrets))
 
@@ -1741,15 +1827,26 @@ def build_swarms_agent(
     )
 
 
+def _director_is_member(req: SwarmRunRequest) -> bool:
+    if req.director is None:
+        return False
+    d_name = (req.director.name or "").strip().lower()
+    return any((a.name or "").strip().lower() == d_name for a in req.agents)
+
+
 def _select_coordinator_spec(req: SwarmRunRequest) -> AgentSpec:
-    """Chooses the best coordinator/reviewer specialist (`director` > `architect` > `auditor`) without changing workers."""
-    if req.director is not None:
+    """Chooses the best coordinator/reviewer specialist (`director` > `architect` > `auditor`) without changing workers.
+
+    An explicit director that is NOT one of the workers always wins. A director that merely duplicates a worker
+    (legacy clients sent `agents[0]`) no longer suppresses role-based selection.
+    """
+    if req.director is not None and not _director_is_member(req):
         return req.director
     for preferred_role in ("director", "architect", "auditor"):
         for spec in req.agents:
             if (spec.role or "").lower() == preferred_role or map_role(spec.title, spec.role) == preferred_role:
                 return spec
-    return req.agents[0]
+    return req.director or req.agents[0]
 
 
 def choose_auto_swarm_type(task: str, agent_count: int) -> str:
@@ -1866,6 +1963,154 @@ def _make_clone_judge(
     )
 
 
+def _llm_text(agent: Agent, prompt: str, cancel_check: Optional[Any]) -> str:
+    if cancel_check and cancel_check():
+        raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.")
+    llm = getattr(agent, "llm", None)
+    if llm is None or not hasattr(llm, "run"):
+        raise RuntimeError(f"{agent.agent_name}: LLM adaptörü yok")
+    return _strip_think_tags(str(llm.run(task=prompt) or ""))
+
+
+def _extract_json_block(text: str) -> Any:
+    for pattern in (r"```(?:json)?\s*(.*?)```", r"(\[.*\])", r"(\{.*\})"):
+        m = re.search(pattern, text, flags=re.DOTALL)
+        if not m:
+            continue
+        try:
+            return json.loads(m.group(1).strip())
+        except (json.JSONDecodeError, ValueError):
+            continue
+    return None
+
+
+def _match_agent(name: str, agents: List[Agent]) -> Optional[Agent]:
+    low = (name or "").strip().lower()
+    if not low:
+        return None
+    for a in agents:
+        if a.agent_name.lower() == low:
+            return a
+    for a in agents:
+        if low in a.agent_name.lower() or a.agent_name.lower() in low:
+            return a
+    return None
+
+
+def _run_native_groupchat(agents: List[Agent], task: str, loops: int, cancel_check: Optional[Any]) -> List[Dict[str, str]]:
+    """Text-only group discussion: every agent sees the shared transcript (no function-calling dependency)."""
+    rounds = max(1, min(loops, max(1, 8 // max(1, len(agents)))))
+    transcript: List[Dict[str, str]] = []
+    for r_idx in range(rounds):
+        for ag in agents:
+            convo = "\n\n".join(f"[{m['role']}]: {m['content'][:1500]}" for m in transcript[-8:])
+            prompt = (
+                f"{task}\n\n[GRUP SOHBETİ · Tur {r_idx + 1}/{rounds}]\n"
+                f"{convo or '(İlk konuşan sensin.)'}\n\n"
+                f"Sen {ag.agent_name} ({ag.agent_description}) olarak yalnızca kendi uzmanlığından yeni ve somut katkı ver; "
+                "önceki konuşmaları tekrar etme, katılmadığın noktayı gerekçesiyle belirt."
+            )
+            out = _llm_text(ag, prompt, cancel_check)
+            if out:
+                transcript.append({"role": ag.agent_name, "content": out})
+    return transcript
+
+
+def _run_native_planner_worker(
+    planner: Agent,
+    workers: List[Agent],
+    task: str,
+    cancel_check: Optional[Any],
+) -> List[Dict[str, str]]:
+    """Planner splits the task into per-worker subtasks (JSON), workers run in parallel, planner synthesizes."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    roster = "\n".join(f"- {w.agent_name}: {w.agent_description}" for w in workers)
+    plan_prompt = (
+        f"{task}\n\n[PLANLAMA]\nÇalışanlar:\n{roster}\n\n"
+        "Görevi bu çalışanlara böl. YALNIZCA JSON dizi döndür: "
+        '[{"agent": "<çalışan adı>", "task": "<somut alt görev>"}]. Her çalışana en fazla bir alt görev.'
+    )
+    plan_text = _llm_text(planner, plan_prompt, cancel_check)
+    plan = _extract_json_block(plan_text)
+    assignments: List[Tuple[Agent, str]] = []
+    if isinstance(plan, list):
+        used: set[str] = set()
+        for item in plan:
+            if not isinstance(item, dict):
+                continue
+            ag = _match_agent(str(item.get("agent", "")), workers)
+            sub = str(item.get("task", "")).strip()
+            if ag is not None and sub and ag.agent_name not in used:
+                used.add(ag.agent_name)
+                assignments.append((ag, sub))
+    if not assignments:
+        assignments = [(w, "Kendi uzmanlık alanından bu göreve katkı ver.") for w in workers]
+
+    transcript: List[Dict[str, str]] = [{"role": planner.agent_name, "content": plan_text}]
+
+    def _work(pair: Tuple[Agent, str]) -> Tuple[str, str]:
+        ag, sub = pair
+        try:
+            return ag.agent_name, _llm_text(ag, f"{task}\n\n[SANA ATANAN ALT GÖREV]: {sub}", cancel_check)
+        except SwarmCancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if _is_cancelled_error(exc, cancel_check):
+                raise
+            return ag.agent_name, ""
+
+    with ThreadPoolExecutor(max_workers=max(1, min(4, len(assignments)))) as pool:
+        results = list(pool.map(_work, assignments))
+    worker_outputs = [(n, o) for n, o in results if o]
+    if not worker_outputs:
+        raise RuntimeError("PlannerWorker: hiçbir çalışan çıktı üretmedi")
+    for n, o in worker_outputs:
+        transcript.append({"role": n, "content": o})
+    merged = "\n\n".join(f"[{n}]:\n{o[:3000]}" for n, o in worker_outputs)
+    final = _llm_text(
+        planner,
+        f"{task}\n\n[ÇALIŞAN ÇIKTILARI]\n{merged}\n\nBunları çelişkileri çözerek tek, eksiksiz nihai yanıtta birleştir.",
+        cancel_check,
+    )
+    if final:
+        transcript.append({"role": planner.agent_name, "content": final})
+    return transcript
+
+
+def _run_native_router(
+    router: Agent,
+    agents: List[Agent],
+    task: str,
+    cancel_check: Optional[Any],
+) -> List[Dict[str, str]]:
+    """Router picks one specialist (JSON), then only that specialist runs."""
+    roster = "\n".join(f"- {a.agent_name}: {a.agent_description}" for a in agents)
+    decision_text = _llm_text(
+        router,
+        f"{task}\n\n[YÖNLENDİRME]\nUzmanlar:\n{roster}\n\n"
+        'Bu görev için en uygun TEK uzmanı seç. YALNIZCA JSON döndür: {"agent": "<ad>", "reason": "<kısa gerekçe>"}',
+        cancel_check,
+    )
+    decision = _extract_json_block(decision_text)
+    chosen: Optional[Agent] = None
+    if isinstance(decision, dict):
+        chosen = _match_agent(str(decision.get("agent", "")), agents)
+    if chosen is None:
+        chosen = _match_agent(decision_text.splitlines()[0] if decision_text else "", agents)
+    if chosen is None:
+        low_task = task.lower()
+        chosen = max(
+            agents,
+            key=lambda a: sum(1 for w in re.findall(r"\w{4,}", (a.agent_description or "").lower()) if w in low_task),
+        )
+    out = _llm_text(chosen, task, cancel_check)
+    return [
+        {"role": router.agent_name, "content": f"Yönlendirme → {chosen.agent_name}"},
+        {"role": chosen.agent_name, "content": out},
+    ]
+
+
 def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str, List[Dict[str, Any]]]:
     """Executes the requested Swarms topology synchronously in a worker thread."""
     if not req.agents:
@@ -1888,6 +2133,15 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
         if spec.retry_policy is not None or req.retry_policy is None:
             return spec
         return spec.model_copy(update={"retry_policy": req.retry_policy})
+
+    seen_names: Dict[str, int] = {}
+    unique_specs: List[AgentSpec] = []
+    for spec in req.agents:
+        base = (spec.name or "Ajan").strip() or "Ajan"
+        cnt = seen_names.get(base.lower(), 0) + 1
+        seen_names[base.lower()] = cnt
+        unique_specs.append(spec if cnt == 1 else spec.model_copy(update={"name": f"{base}-{cnt}"}))
+    req = req.model_copy(update={"agents": unique_specs})
 
     swarms_agents = [
         build_swarms_agent(
@@ -1954,7 +2208,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
     step_agents: List[Agent] = list(swarms_agents)
 
     if effective_type == "HierarchicalSwarm":
-        director_spec = _with_req_retry(req.director or req.agents[0])
+        director_spec = _with_req_retry(_select_coordinator_spec(req))
         director_agent = build_swarms_agent(
             director_spec,
             workspace_path=req.workspace_path,
@@ -1963,25 +2217,12 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
             cancel_check=cancel_check,
         )
         step_agents.append(director_agent)
-        workers = swarms_agents[1:] if (req.director is None and len(swarms_agents) > 1) else swarms_agents
+        d_low = (director_spec.name or "").strip().lower()
+        workers = [a for a in swarms_agents if (a.agent_name or "").strip().lower() != d_low]
+        if not workers:
+            workers = swarms_agents
         try:
-            swarm = HierarchicalSwarm(
-                name="ClawOffice-Hierarchical",
-                director=director_agent,
-                agents=workers,
-                max_loops=loops,
-                output_type="dict-all-except-first",
-                director_model_name=director_agent.model_name,
-                feedback_director_model_name=director_agent.model_name,
-                director_settings={"llm": director_agent.llm, "model_name": director_agent.model_name},
-                verbose=False,
-                print_on=False,
-                autosave=False,
-            )
-            # Route internal planning/feedback directors through ResilientSwarmsLLM instead of raw OPENAI_API_KEY
-            swarm._planning_director = director_agent
-            swarm._feedback_director = director_agent
-            raw_result = swarm.run(effective_task)
+            raw_result = _run_native_planner_worker(director_agent, workers, effective_task, cancel_check)
         except Exception as exc:
             if _is_cancelled_error(exc, cancel_check):
                 raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.") from exc
@@ -1995,7 +2236,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
             pro, con, judge = swarms_agents[0], swarms_agents[1], swarms_agents[2]
         else:
             pro, con = swarms_agents[0], swarms_agents[1]
-            judge_spec = _with_req_retry(req.director or req.agents[0])
+            judge_spec = _with_req_retry(_select_coordinator_spec(req))
             judge = _make_clone_judge(
                 judge_spec,
                 "Hakem",
@@ -2088,15 +2329,7 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
 
     elif effective_type == "GroupChat":
         try:
-            gc = GroupChat(
-                name="ClawOffice-GroupChat",
-                agents=swarms_agents,
-                max_loops=max(2, min(8, loops * len(swarms_agents))),
-                output_type="str-all-except-first",
-                verbose=False,
-                auto_equip=False,
-            )
-            raw_result = gc.run(effective_task)
+            raw_result = _run_native_groupchat(swarms_agents, effective_task, loops, cancel_check)
             gc_out, gc_steps = normalize_swarm_steps(raw_result, swarms_agents)
             if not gc_out.strip() and not gc_steps:
                 raise RuntimeError("GroupChat ilk turda yanıt üretmedi")
@@ -2138,42 +2371,15 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
 
     elif effective_type == "PlannerWorkerSwarm":
         try:
-            planner_spec = _with_req_retry(req.director or req.agents[0])
-            planner_llm = ResilientSwarmsLLM(
-                planner_spec,
+            planner_agent = build_swarms_agent(
+                _with_req_retry(_select_coordinator_spec(req)),
                 workspace_path=req.workspace_path,
                 allow_local_edits=req.allow_local_edits,
                 telemetry=telemetry,
                 cancel_check=cancel_check,
-                retry_policy=planner_spec.retry_policy,
             )
-            pw = PlannerWorkerSwarm(
-                name="ClawOffice-PlannerWorker",
-                agents=swarms_agents,
-                max_loops=loops,
-                planner_model_name=planner_llm.model_name,
-                judge_model_name=planner_llm.model_name,
-                output_type="dict-all-except-first",
-                autosave=False,
-                verbose=False,
-            )
-            orig_create_planner = pw._create_planner_agent
-            def _patched_planner(self_pw: Any, *args: Any, **kwargs: Any) -> Agent:
-                ag = orig_create_planner(*args, **kwargs)
-                ag.llm = planner_llm
-                ag.model_name = planner_llm.model_name
-                return ag
-            import types
-            pw._create_planner_agent = types.MethodType(_patched_planner, pw)
-            if hasattr(pw, "_create_judge_agent"):
-                orig_create_judge = pw._create_judge_agent
-                def _patched_judge(self_pw: Any, *args: Any, **kwargs: Any) -> Agent:
-                    ag = orig_create_judge(*args, **kwargs)
-                    ag.llm = planner_llm
-                    ag.model_name = planner_llm.model_name
-                    return ag
-                pw._create_judge_agent = types.MethodType(_patched_judge, pw)
-            raw_result = pw.run(effective_task)
+            step_agents.append(planner_agent)
+            raw_result = _run_native_planner_worker(planner_agent, swarms_agents, effective_task, cancel_check)
         except Exception as exc:
             if _is_cancelled_error(exc, cancel_check):
                 raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.") from exc
@@ -2184,24 +2390,15 @@ def run_swarm_sync(req: SwarmRunRequest, run_state: RunState) -> Tuple[str, str,
 
     elif effective_type == "MultiAgentRouter":
         try:
-            router_spec = _with_req_retry(req.director or req.agents[0])
-            router_llm = ResilientSwarmsLLM(
-                router_spec,
+            router_agent = build_swarms_agent(
+                _with_req_retry(_select_coordinator_spec(req)),
                 workspace_path=req.workspace_path,
                 allow_local_edits=req.allow_local_edits,
                 telemetry=telemetry,
                 cancel_check=cancel_check,
-                retry_policy=router_spec.retry_policy,
             )
-            mar = MultiAgentRouter(
-                name="ClawOffice-MultiAgentRouter",
-                agents=swarms_agents,
-                model=router_llm.model_name,
-                output_type="dict",
-                print_on=False,
-            )
-            mar.function_caller = router_llm
-            raw_result = mar.run(effective_task)
+            step_agents.append(router_agent)
+            raw_result = _run_native_router(router_agent, swarms_agents, effective_task, cancel_check)
         except Exception as exc:
             if _is_cancelled_error(exc, cancel_check):
                 raise SwarmCancelledError("Swarm görevi kullanıcı tarafından iptal edildi.") from exc
@@ -2255,15 +2452,22 @@ def _collect_secrets(req: SwarmRunRequest) -> List[str]:
             secrets.append(fp.api_key)
     if req.director:
         secrets.append(req.director.provider.api_key)
+        if req.director.fallback_provider:
+            secrets.append(req.director.fallback_provider.api_key)
         for fp in req.director.fallback_providers:
             secrets.append(fp.api_key)
     return secrets
 
 
-async def execute_swarm_request(req: SwarmRunRequest) -> Dict[str, Any]:
-    """Runs a Swarms request asynchronously while recording live run telemetry."""
+async def execute_swarm_request(req: SwarmRunRequest, disconnect_check: Optional[Any] = None) -> Dict[str, Any]:
+    """Runs a Swarms request asynchronously while recording live run telemetry.
+
+    `req.run_id` (client-generated) lets the caller cancel exactly its own run; `disconnect_check` cancels the run
+    when the HTTP client goes away (timeout / task cancellation) so orphaned swarms stop burning quota.
+    """
     global TOTAL_RUNS
-    run_id = uuid.uuid4().hex[:12]
+    client_id = (req.run_id or "").strip()
+    run_id = client_id if (_RUN_ID_RE.match(client_id) and client_id not in ACTIVE_RUNS) else uuid.uuid4().hex[:12]
     telemetry = SwarmTelemetryCollector()
     state = RunState(
         run_id=run_id,
@@ -2276,6 +2480,21 @@ async def execute_swarm_request(req: SwarmRunRequest) -> Dict[str, Any]:
     TOTAL_RUNS += 1
     secrets = _collect_secrets(req)
     t0 = time.time()
+
+    async def _watch_disconnect() -> None:
+        while True:
+            await asyncio.sleep(0.5)
+            try:
+                gone = await disconnect_check()
+            except Exception:  # noqa: BLE001
+                gone = False
+            if gone:
+                with state._lock:
+                    state.cancelled = True
+                    state.status = "cancelling"
+                return
+
+    watcher = asyncio.create_task(_watch_disconnect()) if disconnect_check is not None else None
 
     try:
         effective_type, final_output, steps = await asyncio.to_thread(
@@ -2339,6 +2558,8 @@ async def execute_swarm_request(req: SwarmRunRequest) -> Dict[str, Any]:
             state.error = redact_secrets(str(exc), secrets)
         raise
     finally:
+        if watcher is not None:
+            watcher.cancel()
         ACTIVE_RUNS.pop(run_id, None)
         RUN_HISTORY.appendleft(state)
 
@@ -2415,7 +2636,7 @@ async def run_swarm_endpoint(request: Request) -> JSONResponse:
 
     secrets = _collect_secrets(req)
     try:
-        result = await execute_swarm_request(req)
+        result = await execute_swarm_request(req, disconnect_check=request.is_disconnected)
         return JSONResponse(result)
     except Exception as exc:
         return JSONResponse(

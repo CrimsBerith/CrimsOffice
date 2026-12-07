@@ -284,6 +284,8 @@ struct SwarmsRunRequestPayload: Codable, Sendable {
     var ragSnippets: [String] = []
     var budgetMaxUSD: Double = 0.50
     var enableZDR: Bool = false
+    /// Client-generated run id so a cancelled Swift task can stop exactly its own daemon run.
+    var runId: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case task
@@ -299,6 +301,7 @@ struct SwarmsRunRequestPayload: Codable, Sendable {
         case ragSnippets = "rag_snippets"
         case budgetMaxUSD = "budget_max_usd"
         case enableZDR = "enable_zdr"
+        case runId = "run_id"
     }
 }
 
@@ -321,7 +324,7 @@ enum SwarmsRuntimeError: LocalizedError {
 enum SwarmsRuntimeService {
     static let defaultBaseURL = "http://127.0.0.1:8765"
     static let launchAgentLabel = "com.clawoffice.swarms"
-    static let expectedBridgeVersion = "2026.12.03.1"
+    static let expectedBridgeVersion = "2026.12.07.1"
 
     private static let healthSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -422,9 +425,20 @@ enum SwarmsRuntimeService {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("CrimsOffice/4.0", forHTTPHeaderField: "User-Agent")
         applyBearerAuth(&req)
+        var payload = payload
+        let runId = payload.runId ?? "co-\(UUID().uuidString.lowercased())"
+        payload.runId = runId
         req.httpBody = try JSONEncoder().encode(payload)
+        let finalReq = req
 
-        let (data, resp) = try await runSession.data(for: req)
+        // Cancelling the Swift task now stops exactly this daemon run (previously the swarm kept running and burning quota).
+        let (data, resp) = try await withTaskCancellationHandler {
+            try await runSession.data(for: finalReq)
+        } onCancel: {
+            Task.detached(priority: .utility) {
+                await cancelRun(runId: runId, baseURL: base)
+            }
+        }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -664,13 +678,24 @@ enum SwarmsRuntimeService {
         return payloads
     }
 
+    /// Picks the coordinator for director-based topologies by role instead of blindly using the first agent
+    /// (which made one agent simultaneously director + worker, or judge of its own debate).
+    static func preferredDirector(from payloads: [SwarmsAgentPayload]) -> SwarmsAgentPayload? {
+        guard payloads.count >= 2 else { return nil }
+        for role in ["director", "architect", "auditor"] {
+            if let hit = payloads.first(where: { $0.role == role }) { return hit }
+        }
+        return nil
+    }
+
     static func inferSwarmRole(for agent: OfficeAgent) -> String {
         let hay = "\(agent.name) \(agent.title)".lowercased()
+        let words = Set(hay.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
         if hay.contains("mimar") || hay.contains("architect") { return "architect" }
         if hay.contains("direktör") || hay.contains("director") || hay.contains("lider") || hay.contains("lead") { return "director" }
         if hay.contains("denet") || hay.contains("audit") || hay.contains("güvenlik") { return "auditor" }
-        if hay.contains("qa") || hay.contains("test") { return "qa" }
-        if hay.contains("tasar") || hay.contains("design") || hay.contains("ui") || hay.contains("ux") { return "designer" }
+        if words.contains("qa") || hay.contains("test") { return "qa" }
+        if hay.contains("tasar") || hay.contains("design") || words.contains("ui") || words.contains("ux") { return "designer" }
         if hay.contains("araştır") || hay.contains("research") { return "researcher" }
         if hay.contains("kod") || hay.contains("yazılım") || hay.contains("developer") || hay.contains("swift") || hay.contains("engineer") {
             return "developer"
@@ -807,6 +832,10 @@ enum SwarmsRuntimeService {
         if let health = await checkHealth(), health.isHealthy {
             if health.bridgeVersion == expectedBridgeVersion {
                 return (true, health, "Swarms v\(health.swarmsVersion) aktif (127.0.0.1:8765)")
+            }
+            // Never kill a stale daemon while it is executing runs (would abort other pipelines / MCP callers mid-flight).
+            if health.activeRuns > 0 {
+                return (true, health, "Swarms v\(health.swarmsVersion) aktif (sürüm yenilemesi aktif çalışmalar bitince)")
             }
             // Upgrade running stale daemon automatically so new resilience fixes take effect immediately.
             let upgraded = await restartDaemon(workspacePath: workspacePath)

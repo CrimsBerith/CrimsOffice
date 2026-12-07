@@ -481,11 +481,12 @@ enum CognitiveOrchestrator: Sendable {
         proc.arguments = args + [fileURL.path]
         let errPipe = Pipe()
         proc.standardError = errPipe
-        proc.standardOutput = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        defer { try? errPipe.fileHandleForReading.close() }
         do {
             try proc.run()
+            let errData = PowerShellTools.readBoundedPipeData(from: errPipe.fileHandleForReading, maxBytes: 16_384).data
             proc.waitUntilExit()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             let errText = String(decoding: errData.prefix(400), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if proc.terminationStatus == 0 {
                 return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: true, diagnostic: "\(extensionName) syntax geçti")

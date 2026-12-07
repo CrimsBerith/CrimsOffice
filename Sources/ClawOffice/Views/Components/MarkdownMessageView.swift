@@ -2,13 +2,48 @@ import SwiftUI
 import AppKit
 
 /// Renders structured Markdown replies safely: headings, lists, tables, blockquotes, inline styles, and copyable code blocks.
-struct MarkdownMessageView: View {
+struct MarkdownMessageView: View, Equatable {
     let text: String
     var baseFontSize: CGFloat = 13
     var compact: Bool = false
     var textColor: Color = .primary
 
-    private enum Block: Identifiable {
+    private final class BoundedCache<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private let limit: Int
+        private var entries: [String: Value] = [:]
+        private var order: [String] = []
+
+        init(limit: Int) {
+            self.limit = limit
+        }
+
+        func value(for key: String, compute: () -> Value) -> Value {
+            lock.lock()
+            if let hit = entries[key] {
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+
+            let computed = compute()
+            lock.lock()
+            if entries[key] == nil {
+                if order.count >= limit, let oldest = order.first {
+                    order.removeFirst()
+                    entries.removeValue(forKey: oldest)
+                }
+                entries[key] = computed
+                order.append(key)
+            }
+            lock.unlock()
+            return computed
+        }
+    }
+
+    private static let blockCache = BoundedCache<[Block]>(limit: 96)
+
+    private enum Block: Identifiable, Sendable {
         case prose(id: Int, text: String)
         case code(id: Int, language: String, code: String)
         case table(id: Int, headers: [String], rows: [[String]])
@@ -21,7 +56,7 @@ struct MarkdownMessageView: View {
     }
 
     var body: some View {
-        let blocks = parseBlocks(text)
+        let blocks = cachedBlocks(for: text)
         VStack(alignment: .leading, spacing: compact ? 4 : 8) {
             ForEach(blocks) { block in
                 switch block {
@@ -29,10 +64,17 @@ struct MarkdownMessageView: View {
                     proseBlockView(content)
                 case .code(_, let language, let code):
                     MarkdownCodeBlockView(language: language, code: code, compact: compact)
+                        .equatable()
                 case .table(_, let headers, let rows):
                     markdownTableView(headers: headers, rows: rows)
                 }
             }
+        }
+    }
+
+    private func cachedBlocks(for raw: String) -> [Block] {
+        Self.blockCache.value(for: raw) {
+            parseBlocks(raw)
         }
     }
 
@@ -315,12 +357,16 @@ struct MarkdownMessageView: View {
     }
 }
 
-private struct MarkdownCodeBlockView: View {
+private struct MarkdownCodeBlockView: View, Equatable {
     let language: String
     let code: String
     let compact: Bool
     @State private var copied = false
     @State private var isExpanded: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.language == rhs.language && lhs.code == rhs.code && lhs.compact == rhs.compact
+    }
 
     private var lineCount: Int {
         max(1, code.components(separatedBy: "\n").count)
@@ -415,18 +461,44 @@ private struct MarkdownCodeBlockView: View {
         }
     }
 
+    private static let highlightRules: [(regex: NSRegularExpression, color: Color)] = {
+        let specs: [(String, Color, NSRegularExpression.Options)] = [
+            // Keywords, numeric literals, strings, and comments for legible smoked-glass syntax contrast
+            (#"\b(?:func|struct|class|enum|actor|protocol|extension|let|var|if|else|guard|return|for|while|switch|case|break|continue|async|await|try|catch|throw|throws|import|private|public|internal|static|final|override|def|from|yield|with|lambda|const|function|export)\b"#, Color(red: 0.98, green: 0.56, blue: 0.82), []),
+            (#"\b\d+(?:\.\d+)?\b"#, Color(red: 0.99, green: 0.78, blue: 0.45), []),
+            (#""(?:\\.|[^"\\])*""#, Color(red: 0.62, green: 0.94, blue: 0.66), []),
+            (#"(?://|#).*$"#, Color(red: 0.56, green: 0.65, blue: 0.78), [.anchorsMatchLines]),
+        ]
+        return specs.compactMap { pattern, color, options in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+            return (regex, color)
+        }
+    }()
+
+    private static let highlightLock = NSLock()
+    private nonisolated(unsafe) static var highlightCache: [String: AttributedString] = [:]
+    private nonisolated(unsafe) static var highlightCacheOrder: [String] = []
+    private static let highlightCacheLimit = 96
+
     private static func highlightedCode(_ source: String, language: String) -> AttributedString {
+        let cacheKey = "\(language)\u{0}\(source)"
+        highlightLock.lock()
+        if let cached = highlightCache[cacheKey] {
+            highlightLock.unlock()
+            return cached
+        }
+        highlightLock.unlock()
+
         var attr = AttributedString(source)
         attr.foregroundColor = Color(red: 0.86, green: 0.94, blue: 1.0)
         guard source.count <= 12_000 else { return attr }
 
-        let ns = source as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
+        let nsSource = source as NSString
+        let fullRange = NSRange(location: 0, length: nsSource.length)
 
-        func paint(_ pattern: String, color: Color, options: NSRegularExpression.Options = []) {
-            guard let rx = try? NSRegularExpression(pattern: pattern, options: options) else { return }
-            for m in rx.matches(in: source, range: fullRange) {
-                if let swiftRange = Range(m.range, in: source),
+        for (regex, color) in highlightRules {
+            for match in regex.matches(in: source, range: fullRange) {
+                if let swiftRange = Range(match.range, in: source),
                    let attrStart = AttributedString.Index(swiftRange.lowerBound, within: attr),
                    let attrEnd = AttributedString.Index(swiftRange.upperBound, within: attr) {
                     attr[attrStart..<attrEnd].foregroundColor = color
@@ -434,11 +506,16 @@ private struct MarkdownCodeBlockView: View {
             }
         }
 
-        // Keywords, numeric literals, strings, and comments for legible smoked-glass syntax contrast
-        paint(#"\b(?:func|struct|class|enum|actor|protocol|extension|let|var|if|else|guard|return|for|while|switch|case|break|continue|async|await|try|catch|throw|throws|import|private|public|internal|static|final|override|def|class|from|yield|with|lambda|const|function|export)\b"#, color: Color(red: 0.98, green: 0.56, blue: 0.82))
-        paint(#"\b\d+(?:\.\d+)?\b"#, color: Color(red: 0.99, green: 0.78, blue: 0.45))
-        paint(#""(?:\\.|[^"\\])*""#, color: Color(red: 0.62, green: 0.94, blue: 0.66))
-        paint(#"(?://|#).*$"#, color: Color(red: 0.56, green: 0.65, blue: 0.78), options: [.anchorsMatchLines])
+        highlightLock.lock()
+        if highlightCache[cacheKey] == nil {
+            if highlightCacheOrder.count >= highlightCacheLimit, let oldest = highlightCacheOrder.first {
+                highlightCacheOrder.removeFirst()
+                highlightCache.removeValue(forKey: oldest)
+            }
+            highlightCache[cacheKey] = attr
+            highlightCacheOrder.append(cacheKey)
+        }
+        highlightLock.unlock()
         return attr
     }
 }
