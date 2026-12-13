@@ -309,15 +309,16 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
 
     func testAllHeavyDataAndRuntimeStoragePinnedToDATAFolder() {
         let dataDir = TestWorkspace.dataDirectory
+        let dataURL = URL(fileURLWithPath: dataDir, isDirectory: true)
         let memPath = TestWorkspace.normalized(MemoryIndexService.defaultMemoryDatabaseURL().path)
-        XCTAssertTrue(memPath.hasPrefix(dataDir + "/"), "memory.sqlite must default inside the workspace Data/ folder (\(dataDir)): \(memPath)")
-        let expectedCorpus = dataDir + "/corpus_knowledge.sqlite"
+        XCTAssertTrue(memPath.hasPrefix(dataURL.path + "/"), "memory.sqlite must default inside the workspace Data/ folder (\(dataDir)): \(memPath)")
+        let expectedCorpus = dataURL.appendingPathComponent("corpus_knowledge.sqlite").path
         if FileManager.default.fileExists(atPath: expectedCorpus) {
             let corpusPath = MemoryIndexService.resolveCorpusDatabasePath(workspacePath: workspaceRoot())
             XCTAssertEqual(corpusPath.map(TestWorkspace.normalized), expectedCorpus)
         }
         let bridgePath = MemoryIndexService.resolveRetrievalBridgeScriptPath(workspacePath: workspaceRoot())
-        XCTAssertEqual(bridgePath.map(TestWorkspace.normalized), dataDir + "/retrieval_bridge.py")
+        XCTAssertEqual(bridgePath.map(TestWorkspace.normalized), dataURL.appendingPathComponent("retrieval_bridge.py").path)
     }
 
     func testRetrievalSidecarGracefulFallbackWithNeuralRerankedHelper() async throws {
@@ -375,7 +376,8 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
         XCTAssertLessThan(slimAddendum.count, 850)
         XCTAssertGreaterThan(fullAddendum.count, 2500)
         let configPath = TestWorkspace.normalized(ConfigStore.shared.configPath)
-        XCTAssertTrue(configPath.hasPrefix(TestWorkspace.dataDirectory + "/runtime/"), "config must live in the workspace Data/runtime folder: \(configPath)")
+        let runtimeDir = URL(fileURLWithPath: TestWorkspace.dataDirectory, isDirectory: true).appendingPathComponent("runtime", isDirectory: true).path
+        XCTAssertTrue(configPath.hasPrefix(runtimeDir + "/"), "config must live in the workspace Data/runtime folder: \(configPath)")
     }
 
     @MainActor
