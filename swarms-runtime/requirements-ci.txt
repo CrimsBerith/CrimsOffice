@@ -1,0 +1,8 @@
+# Exact versions the CI workflow installs (verified green on 2026-12-13).
+httpx==0.29.0
+pydantic==2.14.4
+pytest==9.2.0
+ruff==0.17.7
+starlette==1.10.0
+swarms==18.0.0
+uvicorn==0.56.0
