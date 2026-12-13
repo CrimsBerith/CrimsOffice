@@ -22,7 +22,7 @@ final class Phase18AppStudioPipelineTests: XCTestCase {
         XCTAssertTrue(ids.contains("store-release-kit"))
     }
 
-    func testRAGTwoStageFTSDomainHintsAndAppStudioCorpusRetrieval() {
+    func testRAGTwoStageFTSDomainHintsAndAppStudioCorpusRetrieval() throws {
         let ws = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -36,6 +36,7 @@ final class Phase18AppStudioPipelineTests: XCTestCase {
         XCTAssertTrue(hints.domains.contains("app_studio_ui"))
         XCTAssertTrue(hints.domains.contains("app_studio_ios"))
 
+        _ = try TestWorkspace.requireCorpus(workspacePath: ws)
         let memURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("phase18-rag-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: memURL) }
