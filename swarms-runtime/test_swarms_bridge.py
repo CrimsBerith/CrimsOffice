@@ -498,6 +498,34 @@ class SwarmsBridgeTests(unittest.TestCase):
         finally:
             sb.RUNTIME_TRACKER.clear()
 
+    def test_browser_origins_from_other_sites_are_rejected(self) -> None:
+        self.assertTrue(sb._is_trusted_origin(None))
+        self.assertTrue(sb._is_trusted_origin(""))
+        self.assertTrue(sb._is_trusted_origin("http://127.0.0.1:8765"))
+        self.assertTrue(sb._is_trusted_origin("http://localhost:3000"))
+        self.assertTrue(sb._is_trusted_origin("http://[::1]:8765"))
+        self.assertFalse(sb._is_trusted_origin("null"))
+        self.assertFalse(sb._is_trusted_origin("https://evil.example"))
+        self.assertFalse(sb._is_trusted_origin("http://127.0.0.1.evil.example"))
+        self.assertFalse(sb._is_trusted_origin("file://"))
+
+        # No token configured: native clients still pass, cross-site browser calls do not
+        self.assertEqual(self.client.get("/v1/swarm/runs").status_code, 200)
+        evil = self.client.get("/v1/swarm/runs", headers={"Origin": "https://evil.example"})
+        self.assertEqual(evil.status_code, 401)
+        evil_mcp = self.client.post(
+            "/mcp",
+            content='{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+            headers={"Origin": "https://evil.example", "Content-Type": "text/plain"},
+        )
+        self.assertEqual(evil_mcp.status_code, 401)
+        with patch.dict("os.environ", {"SWARMS_AUTH_TOKEN": "top-secret-token"}):
+            rebound = self.client.get(
+                "/v1/swarm/runs",
+                headers={"Authorization": "Bearer top-secret-token", "Origin": "http://attacker.example:8765"},
+            )
+            self.assertEqual(rebound.status_code, 401)
+
     def test_auth_enforced_on_runs_cancel_and_mcp_notifications(self) -> None:
         sb.RUNTIME_TRACKER.clear()
         try:

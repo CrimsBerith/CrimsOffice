@@ -1687,8 +1687,10 @@ enum PowerShellTools {
             #"(?:ba|z)?sh\s+<\(\s*(?:curl|wget)"#,
             #"base64\s+(?:-d|--decode)[^\n]*\|\s*(?:ba|z)?sh\b"#,
             // Workspace-destructive deletion / wipe protection (never erase project sources or data via shell)
-            #"(?:^|[;&|\n]\s*)(?:command\s+|env\s+)?rm\s+(?:-[a-z]*[rf][a-z]*\s+)+(?:\.(?:\s|$|/)|..(?:\s|$|/)|\*|\.?/?"?(?:sources|tests|data|assets|templates|swarms-runtime|package\.swift|project\.yml)\b|[^\n]*\.(?:swift|py|sqlite|db)\b)"#,
+            #"(?:^|[;&|\n]\s*)(?:command\s+|env\s+)?rm\s+(?:-[a-z]*[rf][a-z]*\s+)+(?:\.{1,2}/?\*?(?:\s|$)|\*|\.?/?"?(?:sources|tests|data|assets|templates|swarms-runtime|package\.swift|project\.yml)\b|[^\n]*\.(?:swift|py|sqlite|db)\b)"#,
             #"(?:^|[;&|\n]\s*)(?:command\s+|env\s+)?(?:rm|unlink|rmdir)\s+[^\n]*(?:\b(?:sources|tests|data|package\.swift|project\.yml)\b|\.(?:swift|py|sqlite)\b)"#,
+            // Recursive wipe of filesystem root or home, regardless of flag order/spelling (`rm -r -f /`, `rm --recursive --force ~`, `rm -rf "$HOME"`)
+            #"(?:^|[;&|\n(]\s*)(?:command\s+|env\s+)?rm\s+(?:[^;&|\n]*\s)?["']?(?:/\*?|~/?|\$\{?home\}?/?)["']?(?=\s|$|[;&|)])"#,
             #"\bfind\b[^\n]*\s-(?:delete|exec|execdir|ok|okdir)\b"#,
             #"\bxargs\s+(?:/bin/|command\s+)?(?:rm|unlink)\b"#,
             #"\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*[fd]|checkout\s+--\s+\.|restore\s+(?:--staged\s+)?\.)"#,

@@ -974,8 +974,13 @@ final class OfficeEngine: ObservableObject {
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
                 proc.arguments = ["init", "-q"]
                 proc.currentDirectoryURL = rootURL
-                try? proc.run()
-                proc.waitUntilExit()
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                // Only wait when git actually launched (missing Command Line Tools must not stall project creation)
+                if (try? proc.run()) != nil {
+                    proc.waitUntilExit()
+                }
             }
         } catch {
             return (false, "Proje klasörü oluşturulamadı: \(error.localizedDescription)")

@@ -22,6 +22,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 warnings.filterwarnings("ignore", category=UserWarning, module="multiprocessing.resource_tracker")
 
@@ -62,7 +63,7 @@ from starlette.responses import JSONResponse, Response  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 from swarms import (  # noqa: E402
     Agent,
-    ConcurrentWorkflow,
+    ConcurrentWorkflow,  # noqa: F401  (import doubles as a swarms version check)
     DebateWithJudge,
     GroupChat,
     HierarchicalSwarm,
@@ -70,7 +71,7 @@ from swarms import (  # noqa: E402
     MixtureOfAgents,
     MultiAgentRouter,
     PlannerWorkerSwarm,
-    SequentialWorkflow,
+    SequentialWorkflow,  # noqa: F401  (import doubles as a swarms version check)
     SwarmRouter,
 )
 import uvicorn  # noqa: E402
@@ -2361,9 +2362,33 @@ def _resolve_auth_token() -> str:
     return ""
 
 
+_LOOPBACK_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_trusted_origin(origin: Optional[str]) -> bool:
+    """Rejects browser-originated calls from other sites (CSRF / DNS rebinding).
+
+    Native clients (URLSession, curl, MCP stdio proxies) send no ``Origin`` header.
+    Browsers always stamp cross-site POSTs with one, so only loopback pages may pass.
+    """
+    if origin is None:
+        return True
+    value = origin.strip().lower()
+    if not value:
+        return True
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and host in _LOOPBACK_ORIGIN_HOSTS
+
+
 def _check_auth(request: Request) -> bool:
     import hmac
 
+    if not _is_trusted_origin(request.headers.get("origin")):
+        return False
     expected = _resolve_auth_token()
     if not expected:
         return True
