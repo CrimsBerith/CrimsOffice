@@ -219,6 +219,15 @@ final class Phase0SecurityTests: XCTestCase {
         XCTAssertTrue(PowerShellTools.isBlockedShellCommand("cat ~/.openclaw/.secrets.key"))
         XCTAssertTrue(PowerShellTools.isBlockedShellCommand("chmod -R 777 /tmp/foo"))
 
+        // Root/home wipes are blocked whatever the flag order or spelling
+        for wipe in ["rm -r -f /", "rm --recursive --force /", "rm -rf $HOME", #"rm -rf "$HOME""#, "rm -rf ${HOME}/", "echo hi; rm -fr ~", "rm -rf build /", "rm -rf ./*", "rm -rf ../"] {
+            XCTAssertTrue(PowerShellTools.isBlockedShellCommand(wipe), "Should block wipe: \(wipe)")
+        }
+        // Ordinary cleanup of short or nested build folders must not be over-blocked
+        for cleanup in ["rm -rf js/", "rm -rf db", "rm -rf ./node_modules", "rm notes~"] {
+            XCTAssertFalse(PowerShellTools.isBlockedShellCommand(cleanup), "Should allow cleanup: \(cleanup)")
+        }
+
         // Browser SSRF extensions (.localhost subdomains, CGNAT, reserved multicast)
         XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://app.localhost:3000/")!, allowLocalNetwork: false).allowed)
         XCTAssertFalse(BrowserAutomationService.validateBrowserURL(URL(string: "http://100.64.0.1/")!, allowLocalNetwork: false).allowed)

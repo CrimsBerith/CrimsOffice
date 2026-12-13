@@ -287,7 +287,7 @@ enum CognitiveOrchestrator: Sendable {
                     return swiftCheck
                 }
             case "python", "py":
-                let pyCheck = runSingleFileSyntaxCheck(code: blk.code, extensionName: "py", tool: "/usr/bin/python3", args: ["-m", "py_compile"])
+                let pyCheck = runSingleFileSyntaxCheck(code: blk.code, extensionName: "py", tool: "/usr/bin/python3", args: ["-I", "-m", "py_compile"])
                 if !pyCheck.passed {
                     return pyCheck
                 }
@@ -460,6 +460,9 @@ enum CognitiveOrchestrator: Sendable {
         return result
     }
 
+    /// Upper bound for a single `swiftc -parse` / `py_compile` probe so one hung tool never stalls a reasoning branch.
+    static let syntaxCheckTimeoutSeconds: TimeInterval = 10
+
     private static func runSingleFileSyntaxCheck(code: String, extensionName: String, tool: String, args: [String]) -> SandboxVerificationResult {
         guard FileManager.default.isExecutableFile(atPath: tool) else {
             return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: false, passed: true, diagnostic: "Araç bulunamadı: \(tool)")
@@ -479,24 +482,42 @@ enum CognitiveOrchestrator: Sendable {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: tool)
         proc.arguments = args + [fileURL.path]
+        proc.currentDirectoryURL = dir
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
         let errPipe = Pipe()
         proc.standardError = errPipe
-        proc.standardOutput = Pipe()
+        let exited = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in exited.signal() }
         do {
             try proc.run()
-            proc.waitUntilExit()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            let errText = String(decoding: errData.prefix(400), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if proc.terminationStatus == 0 {
-                return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: true, diagnostic: "\(extensionName) syntax geçti")
-            }
-            // Swift snippets missing imports/outer scope shouldn't hard-fail unless clearly syntax broken (`error: expected`)
-            if extensionName == "swift" && !errText.contains("expected") && !errText.contains("unterminated") && errText.contains("cannot find") {
-                return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: true, diagnostic: "Swift kısmi parçacık (parse uyarıları kapsam dışı)")
-            }
-            return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: false, diagnostic: errText.isEmpty ? "Sözdizimi hatası" : errText)
         } catch {
             return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: false, passed: true, diagnostic: error.localizedDescription)
         }
+
+        // Drain stderr while the tool runs: waiting for exit first deadlocks once a chatty compiler fills the pipe buffer.
+        final class StderrBox: @unchecked Sendable { var data = Data() }
+        let errBox = StderrBox()
+        let readDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = PowerShellTools.readBoundedPipeData(from: errPipe.fileHandleForReading, maxBytes: 16_384).data
+            readDone.signal()
+        }
+        if exited.wait(timeout: .now() + syntaxCheckTimeoutSeconds) == .timedOut {
+            PowerShellTools.killProcessTree(pid: proc.processIdentifier)
+            _ = exited.wait(timeout: .now() + 2)
+            _ = readDone.wait(timeout: .now() + 1)
+            return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: false, passed: true, diagnostic: "Sözdizimi denetimi \(Int(syntaxCheckTimeoutSeconds)) sn içinde bitmedi, atlandı")
+        }
+        let errData = readDone.wait(timeout: .now() + 2) == .success ? errBox.data : Data()
+        let errText = String(decoding: errData.prefix(400), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if proc.terminationStatus == 0 {
+            return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: true, diagnostic: "\(extensionName) syntax geçti")
+        }
+        // Swift snippets missing imports/outer scope shouldn't hard-fail unless clearly syntax broken (`error: expected`)
+        if extensionName == "swift" && !errText.contains("expected") && !errText.contains("unterminated") && errText.contains("cannot find") {
+            return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: true, diagnostic: "Swift kısmi parçacık (parse uyarıları kapsam dışı)")
+        }
+        return SandboxVerificationResult(checkedLanguage: extensionName, didRunCompilerOrParser: true, passed: false, diagnostic: errText.isEmpty ? "Sözdizimi hatası" : errText)
     }
 }

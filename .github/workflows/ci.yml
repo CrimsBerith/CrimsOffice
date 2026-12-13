@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift:
+    name: Swift build & test (macOS)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Build
+        run: swift build --build-tests --disable-automatic-resolution
+      - name: Test
+        # Live GitHub checks go through the `gh` CLI; the job token keeps them
+        # off the shared runner IP's unauthenticated rate limit.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: swift test --skip-build --disable-automatic-resolution
+
+  python:
+    name: Python bridges
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r swarms-runtime/requirements-ci.txt
+      - name: Lint
+        run: ruff check --select E9,F --output-format concise Data swarms-runtime
+      - name: Retrieval bridge tests
+        working-directory: Data
+        run: python -m pytest -q test_retrieval_bridge.py
+      - name: Swarms bridge tests
+        working-directory: swarms-runtime
+        run: python -m pytest -q test_swarms_bridge.py

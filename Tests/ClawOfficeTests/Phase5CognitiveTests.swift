@@ -65,6 +65,21 @@ final class Phase5CognitiveTests: XCTestCase {
         let goodSwiftProbe = CognitiveOrchestrator.verifyCandidateInSandbox(candidateText: goodSwift)
         XCTAssertTrue(goodSwiftProbe.passed)
 
+        // 2b. A snippet that makes swiftc print far more than one pipe buffer of diagnostics must still finish (no stderr deadlock)
+        let noisySwift = "```swift\n" + String(repeating: "let = ( { [ ;\n", count: 4_000) + "```"
+        let started = Date()
+        let noisyProbe = CognitiveOrchestrator.verifyCandidateInSandbox(candidateText: noisySwift)
+        XCTAssertFalse(noisyProbe.passed && noisyProbe.didRunCompilerOrParser)
+        XCTAssertLessThan(Date().timeIntervalSince(started), CognitiveOrchestrator.syntaxCheckTimeoutSeconds + 5)
+
+        // 2c. Python snippets are syntax-checked in isolated mode
+        let badPython = "```python\ndef broken(:\n    pass\n```"
+        if FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") {
+            XCTAssertFalse(CognitiveOrchestrator.verifyCandidateInSandbox(candidateText: badPython).passed)
+        }
+        let goodPython = "```python\ndef ok(a, b):\n    return a + b\n```"
+        XCTAssertTrue(CognitiveOrchestrator.verifyCandidateInSandbox(candidateText: goodPython).passed)
+
         // 3. Superposition picks verified winner with deterministic short-circuit
         let mockProv = APIProviderConfig(name: "Mock", kind: .custom, baseURL: "https://example.invalid/v1", apiKey: "k", models: ["m"], defaultModel: "m")
         let sup = await CognitiveOrchestrator.runSuperposition { spec in

@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
-import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List
 
 import httpx
 import pyarrow.parquet as pq

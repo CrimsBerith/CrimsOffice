@@ -12,7 +12,6 @@ import asyncio
 import gc
 import hashlib
 import hmac
-import json
 import math
 import os
 import resource
@@ -20,7 +19,8 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 DATA_ROOT = Path(__file__).resolve().parent
 MODELS_DIR = DATA_ROOT / "models"
@@ -243,7 +243,31 @@ class LazyRetrievalEngine:
 ENGINE = LazyRetrievalEngine()
 
 
+_LOOPBACK_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_trusted_origin(origin: Optional[str]) -> bool:
+    """Rejects browser-originated calls from other sites (CSRF / DNS rebinding).
+
+    Native clients (URLSession, curl, MCP stdio proxies) send no ``Origin`` header.
+    Browsers always stamp cross-site POSTs with one, so only loopback pages may pass.
+    """
+    if origin is None:
+        return True
+    value = origin.strip().lower()
+    if not value:
+        return True
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname or ""
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and host in _LOOPBACK_ORIGIN_HOSTS
+
+
 def _is_authorized(req: Any) -> bool:
+    if not _is_trusted_origin(req.headers.get("origin")):
+        return False
     expected = (os.environ.get("RETRIEVAL_AUTH_TOKEN") or os.environ.get("SWARMS_AUTH_TOKEN") or "").strip()
     if not expected:
         return True

@@ -15,7 +15,7 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
 
     func testCorpusSQLiteV4SchemaDenseFloat16AndBugRecipes() throws {
         let ws = workspaceRoot()
-        let path = try XCTUnwrap(MemoryIndexService.resolveCorpusDatabasePath(workspacePath: ws))
+        let path = try TestWorkspace.requireCorpus(workspacePath: ws)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path))
 
         var db: OpaquePointer?
@@ -58,7 +58,7 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
         XCTAssertTrue(domains.contains("ui_svg_artifacts"))
     }
 
-    func testDecodeFloat16BlobAndDenseQueryDeterminism() {
+    func testDecodeFloat16BlobAndDenseQueryDeterminism() throws {
         var sampleBytes = Data()
         for bits: UInt16 in [0x3C00, 0xC000, 0x3800] { // 1.0, -2.0, 0.5
             sampleBytes.append(UInt8(bits & 0xFF))
@@ -76,6 +76,7 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
         XCTAssertEqual(q1.count, 384)
         XCTAssertEqual(MemoryIndexService.cosineSimilarity(q1, q2), 1.0, accuracy: 1e-4)
 
+        _ = try TestWorkspace.requireCorpus(workspacePath: workspaceRoot())
         let memURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("phase13-mem-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: memURL) }
@@ -192,7 +193,7 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
             if let s = it["sol_sha"] as? String { heldSHAs.insert(s) }
         }
 
-        let corpusPath = try XCTUnwrap(MemoryIndexService.resolveCorpusDatabasePath(workspacePath: ws))
+        let corpusPath = try TestWorkspace.requireCorpus(workspacePath: ws)
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(corpusPath, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
         defer { sqlite3_close_v2(db) }
@@ -307,15 +308,21 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
     }
 
     func testAllHeavyDataAndRuntimeStoragePinnedToDATAFolder() {
-        let memPath = MemoryIndexService.defaultMemoryDatabaseURL().path
-        XCTAssertTrue(memPath.hasPrefix("/Volumes/DATA/Builds/ClawOffice/Data/"), "memory.sqlite must default inside Data/ on DATA volume: \(memPath)")
-        let corpusPath = MemoryIndexService.resolveCorpusDatabasePath(workspacePath: workspaceRoot())
-        XCTAssertEqual(corpusPath, "/Volumes/DATA/Builds/ClawOffice/Data/corpus_knowledge.sqlite")
+        let dataDir = TestWorkspace.dataDirectory
+        let dataURL = URL(fileURLWithPath: dataDir, isDirectory: true)
+        let memPath = TestWorkspace.normalized(MemoryIndexService.defaultMemoryDatabaseURL().path)
+        XCTAssertTrue(memPath.hasPrefix(dataURL.path + "/"), "memory.sqlite must default inside the workspace Data/ folder (\(dataDir)): \(memPath)")
+        let expectedCorpus = dataURL.appendingPathComponent("corpus_knowledge.sqlite").path
+        if FileManager.default.fileExists(atPath: expectedCorpus) {
+            let corpusPath = MemoryIndexService.resolveCorpusDatabasePath(workspacePath: workspaceRoot())
+            XCTAssertEqual(corpusPath.map(TestWorkspace.normalized), expectedCorpus)
+        }
         let bridgePath = MemoryIndexService.resolveRetrievalBridgeScriptPath(workspacePath: workspaceRoot())
-        XCTAssertEqual(bridgePath, "/Volumes/DATA/Builds/ClawOffice/Data/retrieval_bridge.py")
+        XCTAssertEqual(bridgePath.map(TestWorkspace.normalized), dataURL.appendingPathComponent("retrieval_bridge.py").path)
     }
 
-    func testRetrievalSidecarGracefulFallbackWithNeuralRerankedHelper() async {
+    func testRetrievalSidecarGracefulFallbackWithNeuralRerankedHelper() async throws {
+        _ = try TestWorkspace.requireCorpus(workspacePath: workspaceRoot())
         let memURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("phase13-neural-fb-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: memURL) }
@@ -368,7 +375,9 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
         )
         XCTAssertLessThan(slimAddendum.count, 850)
         XCTAssertGreaterThan(fullAddendum.count, 2500)
-        XCTAssertTrue(ConfigStore.shared.configPath.hasPrefix("/Volumes/DATA/Builds/ClawOffice/Data/runtime/"))
+        let configPath = TestWorkspace.normalized(ConfigStore.shared.configPath)
+        let runtimeDir = URL(fileURLWithPath: TestWorkspace.dataDirectory, isDirectory: true).appendingPathComponent("runtime", isDirectory: true).path
+        XCTAssertTrue(configPath.hasPrefix(runtimeDir + "/"), "config must live in the workspace Data/runtime folder: \(configPath)")
     }
 
     @MainActor
@@ -399,8 +408,9 @@ final class Phase13CorpusAndEvalTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(visitSpot.y, 0.27)
     }
 
-    func testCorpusEvalCalibrationsSeedAndLocalOverride() {
+    func testCorpusEvalCalibrationsSeedAndLocalOverride() throws {
         let ws = workspaceRoot()
+        _ = try TestWorkspace.requireCorpus(workspacePath: ws)
         let memURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("phase13-cal-merge-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: memURL) }

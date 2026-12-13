@@ -75,6 +75,32 @@ class RetrievalBridgeTests(unittest.TestCase):
             else:
                 os.environ["RETRIEVAL_AUTH_TOKEN"] = prev
 
+    def test_cross_site_browser_origin_is_rejected(self) -> None:
+        from starlette.testclient import TestClient  # type: ignore
+
+        self.assertTrue(retrieval_bridge._is_trusted_origin(None))
+        self.assertTrue(retrieval_bridge._is_trusted_origin("http://127.0.0.1:8766"))
+        self.assertFalse(retrieval_bridge._is_trusted_origin("https://evil.example"))
+        self.assertFalse(retrieval_bridge._is_trusted_origin("null"))
+
+        prev = os.environ.pop("RETRIEVAL_AUTH_TOKEN", None)
+        prev_swarms = os.environ.pop("SWARMS_AUTH_TOKEN", None)
+        try:
+            client = TestClient(retrieval_bridge.build_app())
+            ok = client.post("/embed", json={"texts": ["hello"]})
+            self.assertEqual(ok.status_code, 200)
+            evil = client.post(
+                "/embed",
+                content='{"texts": ["hello"]}',
+                headers={"Origin": "https://evil.example", "Content-Type": "text/plain"},
+            )
+            self.assertEqual(evil.status_code, 401)
+        finally:
+            if prev is not None:
+                os.environ["RETRIEVAL_AUTH_TOKEN"] = prev
+            if prev_swarms is not None:
+                os.environ["SWARMS_AUTH_TOKEN"] = prev_swarms
+
     def test_rerank_prioritizes_relevant_turkish_software_doc(self) -> None:
         engine = retrieval_bridge.LazyRetrievalEngine()
         rr = engine.rerank(

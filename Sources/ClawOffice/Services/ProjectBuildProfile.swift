@@ -204,11 +204,22 @@ enum EnvironmentSDKProbe {
             proc.standardOutput = outPipe
             proc.standardError = FileHandle.nullDevice
             proc.standardInput = FileHandle.nullDevice
+            let exited = DispatchSemaphore(value: 0)
+            proc.terminationHandler = { _ in exited.signal() }
             if (try? proc.run()) != nil {
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                if proc.terminationStatus == 0 {
-                    snap.availableIOSSimulators = parseSimctlJSON(data)
+                // simctl can hang when CoreSimulatorService is wedged: read in the background and give up after 15 s
+                final class OutBox: @unchecked Sendable { var data = Data() }
+                let outBox = OutBox()
+                let readDone = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .utility).async {
+                    outBox.data = PowerShellTools.readBoundedPipeData(from: outPipe.fileHandleForReading, maxBytes: 4_194_304).data
+                    readDone.signal()
+                }
+                if exited.wait(timeout: .now() + 15) == .timedOut {
+                    PowerShellTools.killProcessTree(pid: proc.processIdentifier)
+                    _ = readDone.wait(timeout: .now() + 1)
+                } else if readDone.wait(timeout: .now() + 2) == .success, proc.terminationStatus == 0 {
+                    snap.availableIOSSimulators = parseSimctlJSON(outBox.data)
                 }
             }
         }
