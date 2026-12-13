@@ -1064,20 +1064,33 @@ def _execute_bridge_local_tool(
         if not query:
             return "Hata: Boş arama sorgusu."
         hits: List[str] = []
-        for p in ws_root.rglob("*"):
-            if not p.is_file() or any(part.startswith(".") for part in p.relative_to(ws_root).parts):
-                continue
-            if p.stat().st_size > 1_000_000:
-                continue
-            try:
-                content = p.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            for idx, ln in enumerate(content.splitlines(), start=1):
-                if query.lower() in ln.lower():
-                    hits.append(f"{p.relative_to(ws_root)}:{idx}: {ln.strip()[:140]}")
-                    if len(hits) >= 40:
-                        return "\n".join(hits)
+        needle = query.lower()
+        # Walk without following symlinks, and send every file through the same
+        # containment and secret-file checks as read_file, so a search can't print
+        # what read_file refuses (config-v4.json, keys) or reach outside the workspace.
+        for dirpath, dirnames, filenames in os.walk(ws_root, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and d.lower() not in _BLOCKED_BRIDGE_DIRS
+            )
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                rel = Path(dirpath, fname).relative_to(ws_root)
+                p = _safe_resolve_workspace_path(workspace_path, str(rel))
+                if p is None or not p.is_file():
+                    continue
+                try:
+                    if p.stat().st_size > 1_000_000:
+                        continue
+                    content = p.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for idx, ln in enumerate(content.splitlines(), start=1):
+                    if needle in ln.lower():
+                        hits.append(f"{rel}:{idx}: {ln.strip()[:140]}")
+                        if len(hits) >= 40:
+                            return "\n".join(hits)
         return "\n".join(hits) or "Eşleşme bulunamadı."
 
     if name in ("write_file", "patch_file"):

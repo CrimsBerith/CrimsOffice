@@ -312,4 +312,42 @@ final class Phase0SecurityTests: XCTestCase {
         // Idempotent reload returns same persisted token
         XCTAssertEqual(SwarmsRuntimeService.loadOrCreateAuthToken(baseDirectory: tmpRoot), tok)
     }
+
+    func testSearchCodeSkipsProtectedSecretFiles() async throws {
+        let marker = "CLAWOFFICE_SEARCH_MARKER_7f3a"
+        let fm = FileManager.default
+        let sources = tmpRoot.appendingPathComponent("Sources", isDirectory: true)
+        let runtime = tmpRoot.appendingPathComponent("Data/runtime", isDirectory: true)
+        let ssh = tmpRoot.appendingPathComponent(".ssh", isDirectory: true)
+        for dir in [sources, runtime, ssh] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try "let x = \"\(marker)\"\n".write(to: sources.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
+        try "{\"apiKey\": \"\(marker)\"}".write(to: runtime.appendingPathComponent("config-v4.json"), atomically: true, encoding: .utf8)
+        try marker.write(to: tmpRoot.appendingPathComponent(".auth-token"), atomically: true, encoding: .utf8)
+        try marker.write(to: tmpRoot.appendingPathComponent("id_rsa"), atomically: true, encoding: .utf8)
+        try marker.write(to: ssh.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+
+        let res = await PowerShellTools.executeAgentTool(
+            name: "search_code", argument: marker, agentName: "Denetçi",
+            workspacePath: tmpRoot.path, useRTK: false, allowWrites: false
+        )
+        XCTAssertTrue(res.succeeded, res.output)
+        XCTAssertTrue(res.output.contains("App.swift"), res.output)
+        for secret in ["config-v4.json", ".auth-token", "id_rsa", ".ssh"] {
+            XCTAssertFalse(res.output.contains(secret), "search_code leaked \(secret): \(res.output)")
+        }
+
+        let filtered = PowerShellTools.dropProtectedSearchHits("""
+        ./Sources/App.swift:3:let config = load("config-v4.json")
+        ./Data/runtime/config-v4.json:1:{"apiKey": "x"}
+        ./.ssh/config:2:Host example
+        ./.auth-token:1:abc
+        ./Docs/id_rsa_guide.md:4:rotate keys
+        """)
+        XCTAssertEqual(filtered, """
+        ./Sources/App.swift:3:let config = load("config-v4.json")
+        ./Docs/id_rsa_guide.md:4:rotate keys
+        """)
+    }
 }

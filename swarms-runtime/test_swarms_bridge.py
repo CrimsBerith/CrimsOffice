@@ -1092,6 +1092,30 @@ class SwarmsBridgeTests(unittest.TestCase):
                 sb.run_swarm_sync(req, run_state)
         self.assertEqual(calls, 1, "Cancelled run must never trigger RoundRobin fallback retry")
 
+    def test_search_code_skips_protected_files_and_outside_symlinks(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        marker = "CLAWOFFICE_SEARCH_MARKER_7f3a"
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as outside:
+            root = Path(ws)
+            (root / "Sources").mkdir()
+            (root / "Sources" / "app.py").write_text(f"x = '{marker}'\n", encoding="utf-8")
+            (root / "Data" / "runtime").mkdir(parents=True)
+            (root / "Data" / "runtime" / "config-v4.json").write_text(f'{{"apiKey": "{marker}"}}', encoding="utf-8")
+            (root / "id_rsa").write_text(marker, encoding="utf-8")
+            (Path(outside) / "leak.txt").write_text(marker, encoding="utf-8")
+            os.symlink(Path(outside) / "leak.txt", root / "Sources" / "link.txt")
+            os.symlink(outside, root / "linked_dir")
+
+            out = sb._execute_bridge_local_tool("search_code", marker, ws, False, None)
+            self.assertIn("Sources/app.py:1:", out)
+            self.assertNotIn("config-v4.json", out)
+            self.assertNotIn("id_rsa", out)
+            self.assertNotIn("link.txt", out)
+            self.assertNotIn("leak.txt", out)
+
     def test_bridge_path_hardening_and_new_free_providers(self) -> None:
         import tempfile
         from pathlib import Path

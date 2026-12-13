@@ -1654,6 +1654,36 @@ enum PowerShellTools {
         }
     }
 
+    /// Files that hold credentials or local app secrets. `read_file` already refuses them;
+    /// `search_code` must skip them too, or a broad pattern would print their contents.
+    static let searchProtectedFileNames: [String] = [
+        ".secrets.key", ".secrets.vault", ".auth-token",
+        "mac-control.token", "config-journal-fingerprint.key",
+        "config-v4.json", "openclaw.json", "device.json", "device-auth.json",
+        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+        ".netrc", ".git-credentials"
+    ]
+    static let searchProtectedDirNames: [String] = [".ssh", ".gnupg", ".aws", ".kube"]
+
+    /// Removes `path:line:` hits whose path is a protected file or lies in a protected folder.
+    static func dropProtectedSearchHits(_ output: String) -> String {
+        let fileNames = Set(searchProtectedFileNames)
+        let dirNames = Set(searchProtectedDirNames)
+        let hitPattern = try? NSRegularExpression(pattern: #"^(.+?):\d+:"#)
+        let kept = output.components(separatedBy: "\n").filter { line in
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = hitPattern?.firstMatch(in: line, range: range),
+                  let pathRange = Range(match.range(at: 1), in: line) else {
+                return true
+            }
+            let components = line[pathRange].split(separator: "/").map { String($0).lowercased() }
+            guard let last = components.last else { return true }
+            if fileNames.contains(last) { return false }
+            return !components.dropLast().contains(where: { dirNames.contains($0) })
+        }
+        return kept.joined(separator: "\n")
+    }
+
     static func isBlockedShellCommand(_ command: String) -> Bool {
         let collapsed = command
             .lowercased()
@@ -2307,10 +2337,13 @@ enum PowerShellTools {
             if !res.succeeded {
                 res = await runCommand(fixedCmd, workspacePath: searchRootPath, wrapWithRTK: false)
             }
-            if res.succeeded && (res.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || res.output.contains("(Çıktı yok · exit 0)")) {
+            // The shell guard refuses any command that names these files, so they can't be
+            // excluded on the rg/grep command line; drop their hits from the output instead.
+            let visibleOutput = dropProtectedSearchHits(res.output)
+            if res.succeeded && (visibleOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || visibleOutput.contains("(Çıktı yok · exit 0)")) {
                 return LocalToolResult(toolName: name, commandUsed: query, usedRTK: false, output: "Eşleşme bulunamadı.", succeeded: true, editRecord: nil)
             }
-            return LocalToolResult(toolName: name, commandUsed: res.commandUsed, usedRTK: false, output: res.output, succeeded: res.succeeded, editRecord: nil)
+            return LocalToolResult(toolName: name, commandUsed: res.commandUsed, usedRTK: false, output: visibleOutput, succeeded: res.succeeded, editRecord: nil)
 
         case "git_status":
             return await runCommand("git status --short --branch", workspacePath: workspacePath, wrapWithRTK: false, timeoutSeconds: 8.0)
